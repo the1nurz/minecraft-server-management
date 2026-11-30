@@ -1,0 +1,30 @@
+# Віртуальне середовище та локальні налаштування
+.venv/
+.env
+.env.*
+!.env.example
+
+# Кеш та скомпільовані файли Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Тести, покриття та інструменти перевірки коду
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Службові файли IDE та операційної системи
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+Desktop.ini
