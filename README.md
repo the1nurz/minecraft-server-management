@@ -4,26 +4,71 @@
 
 Індивідуальна курсова робота з баз даних. Мета проєкту — створити backend-систему для управління ігровими серверами Minecraft, їхніми налаштуваннями та даними гравців.
 
-## Поточний етап
-
-День 1 із 15: ініціалізація проєкту. Створено структуру каталогів і мінімальний FastAPI-додаток із привітанням та перевіркою працездатності. Підключення до бази даних, ORM-моделі, міграції, Docker і бізнес-логіку буде реалізовано на наступних етапах.
-
-Заплановані таблиці: `users`, `servers`, `server_settings`, `players`, `sessions`, `bans`, `server_logs`.
+FastAPI надає базові маршрути та перевірку підключення до PostgreSQL. [Проєкт схеми бази даних](docs/schema.md) описує сервери, їхні налаштування, користувачів, гравців, сесії, блокування та журнал подій. Таблиці предметної області ще не створюються при запуску.
 
 ## Технологічний стек
 
-- Python 3.12 та FastAPI;
-- PostgreSQL, SQLAlchemy 2.0, Alembic і драйвер Psycopg 3;
-- Pytest та HTTPX для тестування;
-- Uvicorn для запуску застосунку;
-- Docker Compose;
-- Git та GitHub.
+- Python 3.12 та FastAPI
+- PostgreSQL 18 та Psycopg 3
+- SQLAlchemy 2.0 та Alembic для подальшої роботи зі схемою бази даних
+- Pytest та HTTPX для тестування
+- Uvicorn для запуску застосунку
+- Docker Compose
 
-PostgreSQL і Docker не потрібні для запуску поточної версії.
+## Запуск у Docker на Windows
 
-## Запуск у Windows PowerShell
+Потрібні Git, Windows PowerShell та Docker Desktop із підтримкою Linux-контейнерів. Для запуску в Docker окремі інсталяції Python і PostgreSQL не потрібні.
 
-Відкрийте термінал у кореневій папці цього проєкту. Перевірте, що команда `python --version` показує Python 3.12, і виконайте:
+1. Підготуйте WSL 2. Якщо він ще не встановлений, виконайте `wsl --install` у PowerShell від імені адміністратора, а після перезапуску Windows виконайте `wsl --update`.
+2. Встановіть Docker Desktop і запустіть його з рушієм WSL 2. Дочекайтеся готовності Docker Engine. [Інструкція Docker Desktop для Windows](https://docs.docker.com/desktop/setup/install/windows-install/)
+3. Відкрийте PowerShell у корені репозиторію й перевірте, що `docker version` показує клієнт і сервер, а `docker compose version` — версію Compose.
+4. Створіть `.env` командою нижче. Якщо файл уже існує, використайте його. Задайте власне значення `POSTGRES_PASSWORD` у `.env`.
+
+```powershell
+Copy-Item .env.example .env
+```
+
+`APP_PORT` задає порт API на localhost. Якщо порт `8000` зайнятий, виберіть інший вільний порт у `.env`. Обидва сервіси отримують ті самі `POSTGRES_DB`, `POSTGRES_USER` та `POSTGRES_PASSWORD`. Для `app` адреса БД у мережі Compose задана як `db:5432` через `DB_HOST` та `DB_PORT`. Порт PostgreSQL не публікується на Windows.
+
+```powershell
+docker compose config --quiet
+docker compose up --build -d
+docker compose ps
+```
+
+Сервіс `db` використовує зафіксований образ `postgres:18.7-bookworm`. Він належить до тієї ж основної версії PostgreSQL 18, на якій перевіряли схему. `app` запускається після того, як TCP-перевірка `pg_isready` позначить `db` як готовий. [Офіційний образ PostgreSQL](https://hub.docker.com/_/postgres) · [Порядок запуску в Docker Compose](https://docs.docker.com/compose/how-tos/startup-order/)
+
+## Перевірка API та бази даних
+
+За стандартного `APP_PORT` API доступне на <http://127.0.0.1:8000/>, Swagger UI — на <http://127.0.0.1:8000/docs>. Якщо змінено порт, оновіть адреси та значення `$apiUrl` у прикладі.
+
+```powershell
+$apiUrl = 'http://127.0.0.1:8000'
+Invoke-RestMethod -Uri "$apiUrl/"
+Invoke-RestMethod -Uri "$apiUrl/health"
+Invoke-RestMethod -Uri "$apiUrl/health/db"
+docker compose exec db pg_isready -h 127.0.0.1 -p 5432 -U minecraft_user -d minecraft_db
+```
+
+Остання команда використовує стандартні назви користувача та БД. Якщо їх змінено в `.env`, підставте відповідні значення.
+
+- `GET /` повертає назву проєкту та привітання.
+- `GET /health` повертає `{"status":"ok"}`, якщо API відповідає.
+- `GET /health/db` виконує `SELECT 1` із застосунку. Повертає HTTP 200 та `{"status":"ok"}` за успішного підключення або HTTP 503 за недоступності БД.
+
+## Логи, зупинка та дані
+
+```powershell
+docker compose logs --tail 50 app db
+docker compose stop
+docker compose start
+```
+
+`docker compose down` видаляє контейнери та мережу цього проєкту зі збереженням іменованого volume `postgres_data`. Наступний `docker compose up -d` підключає той самий volume. Для PostgreSQL 18 його монтують у `/var/lib/postgresql`, де знаходиться каталог даних `/var/lib/postgresql/18/docker`. Змінні `POSTGRES_DB`, `POSTGRES_USER` і `POSTGRES_PASSWORD` ініціалізують БД при першому запуску з порожнім volume. У вже створеній БД облікові дані змінюють засобами PostgreSQL. [Каталог даних в офіційному образі PostgreSQL](https://hub.docker.com/_/postgres)
+
+## Запуск FastAPI без Docker
+
+Для локальної перевірки `/`, `/health` і Swagger UI можна запустити FastAPI окремо. Потрібен Python 3.12.
 
 ```powershell
 python -m venv .venv
@@ -31,35 +76,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn src.main:app --reload
 ```
 
-Якщо `.venv` вже створено, першу команду можна пропустити. Активація середовища не обов'язкова: команди вище безпосередньо використовують його Python.
-
-Застосунок доступний за адресою <http://127.0.0.1:8000>. Для зупинки натисніть `Ctrl+C`.
-
-## Перевірка endpoints
-
-В іншому вікні PowerShell виконайте:
-
-```powershell
-Invoke-RestMethod -Uri http://127.0.0.1:8000/
-Invoke-RestMethod -Uri http://127.0.0.1:8000/health
-```
-
-`GET /` повертає назву проєкту та привітання:
-
-```json
-{
-  "project": "Minecraft Server Management Backend",
-  "message": "Вітаємо в backend-системі управління ігровими серверами Minecraft!"
-}
-```
-
-`GET /health` повертає:
-
-```json
-{"status": "ok"}
-```
-
-Ця перевірка підтверджує, що застосунок відповідає на HTTP-запити; базу даних вона поки що не перевіряє. Інтерактивна документація API: <http://127.0.0.1:8000/docs>.
+Для зупинки натисніть `Ctrl+C`. Маршрут `/health/db` підключається до PostgreSQL лише за наявності конфігурації підключення в середовищі процесу.
 
 ## Структура проєкту
 
@@ -67,6 +84,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8000/health
 src/
     __init__.py
     main.py
+    database.py
     models/
     repositories/
     services/
@@ -75,10 +93,15 @@ tests/
     integration/
     unit/
 docs/
+    schema.md
 migrations/
+Dockerfile
+docker-compose.yml
+.dockerignore
+.env.example
 requirements.txt
 .gitignore
 README.md
 ```
 
-Файли `.gitkeep` зберігають порожні каталоги в Git. Каталоги моделей, репозиторіїв, сервісів, API, тестів, документації та міграцій підготовлено для подальшої роботи.
+`src/main.py` містить маршрути FastAPI, `src/database.py` — перевірку PostgreSQL. Файл `.env.example` задає шаблон локальної конфігурації. Файли `.gitkeep` зберігають порожні каталоги в Git.

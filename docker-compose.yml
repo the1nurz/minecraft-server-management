@@ -1,0 +1,32 @@
+name: minecraft-server-management
+
+services:
+  db:
+    image: postgres:18.7-bookworm
+    environment: &postgres_environment
+      POSTGRES_DB: ${POSTGRES_DB:-minecraft_db}
+      POSTGRES_USER: ${POSTGRES_USER:-minecraft_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -q -h 127.0.0.1 -p 5432 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    environment:
+      <<: *postgres_environment
+      DB_HOST: db
+      DB_PORT: "5432"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
