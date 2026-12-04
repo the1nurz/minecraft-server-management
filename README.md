@@ -4,13 +4,13 @@
 
 Індивідуальна курсова робота з баз даних. Мета проєкту — створити backend-систему для управління ігровими серверами Minecraft, їхніми налаштуваннями та даними гравців.
 
-FastAPI надає базові маршрути та перевірку підключення до PostgreSQL. [Проєкт схеми бази даних](docs/schema.md) описує сервери, їхні налаштування, користувачів, гравців, сесії, блокування та журнал подій. Таблиці предметної області ще не створюються при запуску.
+FastAPI надає базові маршрути та перевірку підключення до PostgreSQL. [Схема бази даних](docs/schema.md) описує сервери, їхні налаштування, користувачів, гравців, сесії, блокування та журнал подій. Початкова міграція Alembic створює ці таблиці.
 
 ## Технологічний стек
 
 - Python 3.12 та FastAPI
 - PostgreSQL 18 та Psycopg 3
-- SQLAlchemy 2.0 та Alembic для подальшої роботи зі схемою бази даних
+- SQLAlchemy 2.0 для ORM-моделей та Alembic для міграцій схеми
 - Pytest та HTTPX для тестування
 - Uvicorn для запуску застосунку
 - Docker Compose
@@ -37,6 +37,30 @@ docker compose ps
 ```
 
 Сервіс `db` використовує зафіксований образ `postgres:18.7-bookworm`. Він належить до тієї ж основної версії PostgreSQL 18, на якій перевіряли схему. `app` запускається після того, як TCP-перевірка `pg_isready` позначить `db` як готовий. [Офіційний образ PostgreSQL](https://hub.docker.com/_/postgres) · [Порядок запуску в Docker Compose](https://docs.docker.com/compose/how-tos/startup-order/)
+
+## Міграції бази даних
+
+SQLAlchemy описує таблиці й зв’язки між ними як Python-моделі. Alembic застосовує версійовані зміни до PostgreSQL і зберігає номер поточної ревізії в `alembic_version`. Міграції запускаються окремою командою після запуску контейнерів.
+
+```powershell
+docker compose exec app alembic upgrade head
+docker compose exec app alembic current
+docker compose exec app alembic history
+docker compose exec db psql -U minecraft_user -d minecraft_db -c '\dt public.*'
+```
+
+Після початкової міграції `alembic current` показує `0001 (head)`, а `psql` виводить сім предметних таблиць і `alembic_version`. Якщо в `.env` задано інші імена користувача чи бази, підставте їх у команду `psql`.
+
+**Увага.** `alembic downgrade base` видаляє предметні таблиці разом з усіма їхніми даними. Перевіряйте відкат в окремій тестовій базі.
+
+### Перевірка схеми та міграцій
+
+Тести створюють і після завершення видаляють окремі бази з префіксом `minecraft_migration_test_`. Для запуску потрібен користувач PostgreSQL із правом `CREATEDB`, яке має стандартний користувач контейнера.
+
+```powershell
+docker compose cp tests/integration/test_schema.py app:/tmp/test_schema.py
+docker compose exec -e RUN_MIGRATION_TESTS=1 app python -m pytest -p no:cacheprovider -v /tmp/test_schema.py
+```
 
 ## Перевірка API та бази даних
 
@@ -95,6 +119,8 @@ tests/
 docs/
     schema.md
 migrations/
+    versions/
+alembic.ini
 Dockerfile
 docker-compose.yml
 .dockerignore
@@ -104,4 +130,4 @@ requirements.txt
 README.md
 ```
 
-`src/main.py` містить маршрути FastAPI, `src/database.py` — перевірку PostgreSQL. Файл `.env.example` задає шаблон локальної конфігурації. Файли `.gitkeep` зберігають порожні каталоги в Git.
+`src/main.py` містить маршрути FastAPI. `src/database.py` налаштовує підключення й сесії SQLAlchemy та виконує перевірку PostgreSQL. Файл `.env.example` задає шаблон локальної конфігурації. Файли `.gitkeep` зберігають порожні каталоги в Git.
