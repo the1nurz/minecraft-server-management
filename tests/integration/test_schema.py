@@ -1,54 +1,14 @@
-import os
-import subprocess
-import sys
-from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from datetime import timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import CheckConstraint, UniqueConstraint, create_engine, delete, inspect, select, text
+from sqlalchemy import CheckConstraint, UniqueConstraint, delete, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
-from src.database import SessionFactory, get_database_url
 from src.models import Ban, Base, Player, Server, ServerLog, ServerSettings, Session, User
 
 
 TABLES = {"users", "servers", "server_settings", "players", "sessions", "bans", "server_logs"}
-STARTED_AT = datetime(2026, 1, 1, tzinfo=UTC)
-
-
-@contextmanager
-def temporary_database():
-    if os.getenv("RUN_MIGRATION_TESTS") != "1":
-        pytest.skip("Set RUN_MIGRATION_TESTS=1 to create an isolated PostgreSQL database")
-
-    url = get_database_url()
-    name = f"minecraft_migration_test_{uuid4().hex}"
-    admin_engine = create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
-    test_engine = create_engine(url.set(database=name))
-    try:
-        with admin_engine.connect() as admin:
-            admin.exec_driver_sql(f'CREATE DATABASE "{name}"')
-            try:
-                yield test_engine
-            finally:
-                test_engine.dispose()
-                admin.exec_driver_sql(f'DROP DATABASE "{name}"')
-    finally:
-        admin_engine.dispose()
-
-
-def alembic(engine, *args):
-    result = subprocess.run(
-        [sys.executable, "-m", "alembic", "-c", str(Path("alembic.ini").resolve()), *args],
-        env={**os.environ, "POSTGRES_DB": engine.url.database},
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stderr.replace(os.environ["POSTGRES_PASSWORD"], "[redacted]")
-    return result.stdout.strip()
 
 
 def assert_schema(engine):
@@ -105,7 +65,7 @@ def assert_schema(engine):
     assert definitions["uq_sessions_active_server_player"].startswith("CREATE UNIQUE INDEX ")
 
 
-def test_alembic_upgrade_downgrade_and_repeat():
+def test_alembic_upgrade_downgrade_and_repeat(temporary_database, alembic):
     with temporary_database() as engine:
         assert inspect(engine).get_table_names() == []
         alembic(engine, "upgrade", "head")
@@ -130,30 +90,12 @@ def test_alembic_upgrade_downgrade_and_repeat():
             assert connection.scalars(text("SELECT version_num FROM alembic_version")).all() == ["0001"]
 
 
-@pytest.fixture(scope="module")
-def migrated_engine():
-    with temporary_database() as engine:
-        alembic(engine, "upgrade", "head")
-        yield engine
-
-
 @pytest.fixture
-def records(migrated_engine):
-    with SessionFactory(bind=migrated_engine) as db:
-        owner = User(username="test_owner")
-        server = Server(owner=owner, host="play.example.test", minecraft_version="1.21", max_players=8)
-        player = Player(uuid=uuid4(), nickname="TestPlayer")
-        db.add_all([
-            ServerSettings(server=server),
-            Session(server=server, player=player, started_at=STARTED_AT),
-            Ban(server=server, player=player),
-            ServerLog(server=server, event_type="server_created", message="Test event"),
-        ])
-        db.flush()
-        yield db, server, player
+def records(db_session, server, server_settings, player, play_session, ban, server_log):
+    return db_session, server, player
 
 
-def test_orm_relationships_and_defaults(records):
+def test_orm_relationships_and_defaults(records, started_at):
     db, server, player = records
     db.expire_all()
 
@@ -165,7 +107,7 @@ def test_orm_relationships_and_defaults(records):
     assert server.settings.pvp_enabled is True and server.settings.whitelist_enabled is False
     active = server.sessions[0]
     assert active.server is server and active.player is player and player.sessions == [active]
-    assert active.started_at == STARTED_AT and active.ended_at is None
+    assert active.started_at == started_at and active.ended_at is None
     ban = db.get(Ban, (server.id, player.uuid))
     assert server.bans == player.bans == [ban]
     assert ban.server is server and ban.player is player
@@ -173,11 +115,11 @@ def test_orm_relationships_and_defaults(records):
     assert server.logs[0].server is server and server.logs[0].occurred_at.utcoffset() is not None
 
 
-def test_partial_index_allows_finished_sessions(records):
+def test_partial_index_allows_finished_sessions(records, started_at):
     db, server, player = records
     db.add_all([
-        Session(server=server, player=player, started_at=STARTED_AT, ended_at=STARTED_AT),
-        Session(server=server, player=player, started_at=STARTED_AT, ended_at=STARTED_AT + timedelta(minutes=1)),
+        Session(server=server, player=player, started_at=started_at, ended_at=started_at),
+        Session(server=server, player=player, started_at=started_at, ended_at=started_at + timedelta(minutes=1)),
     ])
     db.flush()
     assert len(server.sessions) == 3
@@ -193,7 +135,7 @@ def test_partial_index_allows_finished_sessions(records):
         ("servers", {"port": 65536}, "ck_servers_port"),
         ("servers", {"status": "starting"}, "ck_servers_status"),
         ("servers", {"max_players": 0}, "ck_servers_max_players"),
-        ("sessions", {"ended_at": STARTED_AT - timedelta(seconds=1)}, "ck_sessions_interval"),
+        ("sessions", {}, "ck_sessions_interval"),
         ("sessions", {}, "uq_sessions_active_server_player"),
         ("servers", {"owner_id": -1, "host": "other.example.test"}, "servers_owner_id_fkey"),
         ("sessions", {"server_id": -1}, "sessions_server_id_fkey"),
@@ -218,17 +160,19 @@ def test_partial_index_allows_finished_sessions(records):
         "empty-nickname", "empty-ban-reason", "empty-log-type", "empty-log-message",
     ],
 )
-def test_rejects_invalid_records(records, table, changes, constraint):
+def test_rejects_invalid_records(records, table, changes, constraint, started_at):
     db, server, player = records
     values = {
         "users": {"username": server.owner.username},
         "players": {"uuid": player.uuid, "nickname": player.nickname},
         "servers": {"owner_id": server.owner_id, "host": server.host, "minecraft_version": "1.21", "max_players": 8},
-        "sessions": {"server_id": server.id, "player_uuid": player.uuid, "started_at": STARTED_AT},
+        "sessions": {"server_id": server.id, "player_uuid": player.uuid, "started_at": started_at},
         "bans": {"server_id": server.id, "player_uuid": player.uuid},
         "server_settings": {"server_id": server.id},
         "server_logs": {"server_id": server.id, "event_type": "server_created", "message": "Test event"},
     }[table]
+    if constraint == "ck_sessions_interval":
+        values["ended_at"] = started_at - timedelta(seconds=1)
     with pytest.raises(IntegrityError) as error:
         db.execute(Base.metadata.tables[table].insert().values(values | changes))
     assert error.value.orig.diag.constraint_name == constraint

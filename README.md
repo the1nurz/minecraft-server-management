@@ -53,13 +53,39 @@ docker compose exec db psql -U minecraft_user -d minecraft_db -c '\dt public.*'
 
 **Увага.** `alembic downgrade base` видаляє предметні таблиці разом з усіма їхніми даними. Перевіряйте відкат в окремій тестовій базі.
 
-### Перевірка схеми та міграцій
+## Репозиторії
 
-Тести створюють і після завершення видаляють окремі бази з префіксом `minecraft_migration_test_`. Для запуску потрібен користувач PostgreSQL із правом `CREATEDB`, яке має стандартний користувач контейнера.
+`src/repositories/` містить доступ до семи ORM-моделей. Репозиторії приймають одну сесію SQLAlchemy, шукають записи й повертають списки у визначеному порядку. `add()` виконує `flush`, щоб ідентифікатори були доступні одразу. Межі транзакції, `commit` і `rollback` визначає код, який викликає репозиторії.
+
+## Демонстраційні дані
+
+Після застосування міграцій виконайте наповнення вручну.
 
 ```powershell
-docker compose cp tests/integration/test_schema.py app:/tmp/test_schema.py
-docker compose exec -e RUN_MIGRATION_TESTS=1 app python -m pytest -p no:cacheprovider -v /tmp/test_schema.py
+docker compose exec app python -m src.seed
+```
+
+| Таблиця | Записів |
+| --- | ---: |
+| `users` | 5 |
+| `servers` | 10 |
+| `server_settings` | 10 |
+| `players` | 30 |
+| `sessions` | 150 |
+| `bans` | 8 |
+| `server_logs` | 100 |
+
+Набір відтворює стан вигаданих серверів Minecraft Java Edition на `2026-11-30 20:00 UTC`. Адреси належать до `example.test`, читабельні назви серверів є в подіях `server_created`, а UUID гравців, час і тривалості підключень відтворюються під час генерації. Із 150 сесій 14 активні й 136 завершені.
+
+Порожня база наповнюється однією транзакцією. Якщо в ній уже є той самий набір, команда повідомляє про нуль нових записів. За наявності сторонніх або змінених записів команда завершується з поясненням. Помилка запису відкочує всю транзакцію.
+
+## Інтеграційні тести
+
+Тести схеми, репозиторіїв і наповнення працюють із PostgreSQL. Вони створюють окремі бази з унікальними іменами `minecraft_migration_test_*`, застосовують Alembic і закривають сесії та з’єднання перед видаленням цих баз. Перед видаленням звіряються ім’я й ідентифікатор бази. Fixtures репозиторіїв відкочують зміни кожного тесту, а тести наповнення використовують власні бази. Для запуску потрібне право `CREATEDB`, яке має стандартний користувач контейнера.
+
+```powershell
+docker compose cp tests/. app:/tmp/minecraft-tests
+docker compose exec -e RUN_MIGRATION_TESTS=1 app python -m pytest -p no:cacheprovider -v /tmp/minecraft-tests
 ```
 
 ## Перевірка API та бази даних
@@ -109,6 +135,7 @@ src/
     __init__.py
     main.py
     database.py
+    seed.py
     models/
     repositories/
     services/

@@ -1,0 +1,84 @@
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from src.models import Ban, Base, Player, Server, ServerLog, ServerSettings, User
+from src.models import Session as PlaySession
+
+
+class _Repository[Record: Base, Key]:
+    model: type[Record]
+
+    def __init__(self, db: Session) -> None:
+        self.db = db
+
+    def get(self, key: Key) -> Record | None:
+        return self.db.get(self.model, key)
+
+    def list(self) -> list[Record]:
+        statement = select(self.model).order_by(*self.model.__table__.primary_key.columns)
+        return list(self.db.scalars(statement))
+
+    def add(self, record: Record) -> Record:
+        self.db.add(record)
+        self.db.flush()
+        return record
+
+
+class UserRepository(_Repository[User, int]):
+    model = User
+
+    def get_by_username(self, username: str) -> User | None:
+        return self.db.scalar(select(User).where(User.username == username))
+
+
+class ServerRepository(_Repository[Server, int]):
+    model = Server
+
+    def get_by_address(self, host: str, port: int) -> Server | None:
+        return self.db.scalar(select(Server).where(Server.host == host, Server.port == port))
+
+    def list_by_owner(self, owner_id: int) -> list[Server]:
+        statement = select(Server).where(Server.owner_id == owner_id).order_by(Server.id)
+        return list(self.db.scalars(statement))
+
+
+class ServerSettingsRepository(_Repository[ServerSettings, int]):
+    model = ServerSettings
+
+
+class PlayerRepository(_Repository[Player, UUID]):
+    model = Player
+
+
+class SessionRepository(_Repository[PlaySession, int]):
+    model = PlaySession
+
+    def get_active(self, server_id: int, player_uuid: UUID) -> PlaySession | None:
+        statement = select(PlaySession).where(
+            PlaySession.server_id == server_id,
+            PlaySession.player_uuid == player_uuid,
+            PlaySession.ended_at.is_(None),
+        )
+        return self.db.scalar(statement)
+
+    def list_by_server(self, server_id: int) -> list[PlaySession]:
+        statement = select(PlaySession).where(PlaySession.server_id == server_id)
+        return list(self.db.scalars(statement.order_by(PlaySession.started_at.desc(), PlaySession.id.desc())))
+
+
+class BanRepository(_Repository[Ban, tuple[int, UUID]]):
+    model = Ban
+
+    def list_by_server(self, server_id: int) -> list[Ban]:
+        statement = select(Ban).where(Ban.server_id == server_id).order_by(Ban.player_uuid)
+        return list(self.db.scalars(statement))
+
+
+class ServerLogRepository(_Repository[ServerLog, int]):
+    model = ServerLog
+
+    def list_by_server(self, server_id: int) -> list[ServerLog]:
+        statement = select(ServerLog).where(ServerLog.server_id == server_id)
+        return list(self.db.scalars(statement.order_by(ServerLog.occurred_at.desc(), ServerLog.id.desc())))
