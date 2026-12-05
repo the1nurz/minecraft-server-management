@@ -4,7 +4,7 @@
 
 Індивідуальна курсова робота з баз даних. Мета проєкту — створити backend-систему для управління ігровими серверами Minecraft, їхніми налаштуваннями та даними гравців.
 
-FastAPI надає базові маршрути та перевірку підключення до PostgreSQL. [Схема бази даних](docs/schema.md) описує сервери, їхні налаштування, користувачів, гравців, сесії, блокування та журнал подій. Початкова міграція Alembic створює ці таблиці.
+FastAPI реєструє Minecraft-сервери через `POST /servers` і надає маршрути перевірки API та PostgreSQL. [Схема бази даних](docs/schema.md) описує сервери, їхні налаштування, користувачів, гравців, сесії, блокування та журнал подій. Початкова міграція Alembic створює ці таблиці.
 
 ## Технологічний стек
 
@@ -81,12 +81,78 @@ docker compose exec app python -m src.seed
 
 ## Інтеграційні тести
 
-Тести схеми, репозиторіїв і наповнення працюють із PostgreSQL. Вони створюють окремі бази з унікальними іменами `minecraft_migration_test_*`, застосовують Alembic і закривають сесії та з’єднання перед видаленням цих баз. Перед видаленням звіряються ім’я й ідентифікатор бази. Fixtures репозиторіїв відкочують зміни кожного тесту, а тести наповнення використовують власні бази. Для запуску потрібне право `CREATEDB`, яке має стандартний користувач контейнера.
+Тести схеми, репозиторіїв, наповнення та API працюють із PostgreSQL. Вони створюють окремі бази з унікальними іменами `minecraft_migration_test_*`, застосовують Alembic і закривають сесії та з’єднання перед видаленням цих баз. Перед видаленням звіряються ім’я й ідентифікатор бази. Fixtures репозиторіїв відкочують зміни кожного тесту. Тести, які виконують `commit`, отримують власні бази. Для запуску потрібне право `CREATEDB`, яке має стандартний користувач контейнера.
 
 ```powershell
+docker compose up --build -d
 docker compose cp tests/. app:/tmp/minecraft-tests
 docker compose exec -e RUN_MIGRATION_TESTS=1 app python -m pytest -p no:cacheprovider -v /tmp/minecraft-tests
 ```
+
+**Відома технічна примітка.** Starlette виводить `StarletteDeprecationWarning` для `httpx` у `TestClient` і пропонує перейти на `httpx2`. Інтеграційні тести проходять із поточними залежностями, а попередження видно у виводі pytest.
+
+## Реєстрація сервера
+
+`POST /servers` створює сервер зі статусом `offline`, його налаштування й подію `server_created` однією транзакцією. Адреса нормалізується до стандартного запису IP або hostname в нижньому регістрі. Якщо `port` або `settings` опущено, застосовуються порт `25565` і налаштування `survival`, `normal`, PvP увімкнено, whitelist вимкнено. На момент успішної відповіді три записи вже збережено. [Запити й межі транзакції](docs/queries.md)
+
+### Приклад запиту
+
+У Swagger UI відкрийте `POST /servers`, натисніть **Try it out**, вставте JSON і натисніть **Execute**. Для прикладу потрібен наявний власник із `id = 1` та вільна пара адреси й порту. Запит записує дані до БД, підключеної до застосунку. [Swagger UI](http://127.0.0.1:8000/docs)
+
+```json
+{
+  "owner_id": 1,
+  "host": "new-survival.example.test",
+  "port": 25565,
+  "minecraft_version": "1.21.4",
+  "max_players": 24,
+  "settings": {
+    "game_mode": "survival",
+    "difficulty": "normal",
+    "pvp_enabled": true,
+    "whitelist_enabled": false
+  }
+}
+```
+
+### Приклад відповіді HTTP 201
+
+Цю відповідь отримано в окремій тестовій БД. PostgreSQL призначає ID та час події під час створення.
+
+```json
+{
+  "id": 1,
+  "owner_id": 1,
+  "host": "new-survival.example.test",
+  "port": 25565,
+  "minecraft_version": "1.21.4",
+  "status": "offline",
+  "max_players": 24,
+  "settings": {
+    "server_id": 1,
+    "game_mode": "survival",
+    "difficulty": "normal",
+    "pvp_enabled": true,
+    "whitelist_enabled": false
+  },
+  "creation_event": {
+    "id": 1,
+    "event_type": "server_created",
+    "occurred_at": "2026-12-05T15:04:39.225747Z",
+    "message": "Зареєстровано Minecraft-сервер."
+  }
+}
+```
+
+| HTTP | Результат |
+| --- | --- |
+| `201 Created` | Сервер, налаштування та подія збережені |
+| `404 Not Found` | Власника не знайдено |
+| `409 Conflict` | Нормалізована пара `host` і `port` уже зайнята |
+| `422 Unprocessable Entity` | Дані запиту не відповідають схемі |
+| `500 Internal Server Error` | Внутрішня помилка під час реєстрації |
+
+Повторіть той самий запит, щоб отримати HTTP 409. Перевірити три пов’язані записи можна [запитом PostgreSQL](docs/queries.md#перевірка-результату-в-postgresql).
 
 ## Перевірка API та бази даних
 
@@ -140,11 +206,13 @@ src/
     repositories/
     services/
     api/
+    schemas/
 tests/
     integration/
     unit/
 docs/
     schema.md
+    queries.md
 migrations/
     versions/
 alembic.ini

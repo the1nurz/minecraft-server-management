@@ -1,9 +1,26 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
+from src.api.servers import router as servers_router
 from src.database import is_database_available
 
 
 app = FastAPI(title="Minecraft Server Management Backend")
+app.include_router(servers_router)
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error_handler(_request: Request, error: RequestValidationError) -> JSONResponse:
+    details = [
+        {
+            "loc": item["loc"][:-1] if item["type"] == "extra_forbidden" else item["loc"],
+            "msg": item["msg"],
+            "type": item["type"],
+        }
+        for item in error.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": details})
 
 
 @app.get("/")

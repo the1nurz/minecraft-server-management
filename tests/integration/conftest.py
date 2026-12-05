@@ -152,3 +152,20 @@ def server_log(db_session, server):
     db_session.add(record)
     db_session.flush()
     return record
+
+
+@pytest.fixture
+def creation_sessions(temporary_database, alembic):
+    # Creation commits, so each test gets a database it can safely discard.
+    with temporary_database() as engine:
+        alembic(engine, "upgrade", "head")
+        yield sessionmaker(bind=engine)
+
+
+@pytest.fixture
+def committed_owner_id(creation_sessions):
+    with creation_sessions.begin() as db:
+        owner = User(username="creation_owner")
+        db.add(owner)
+        db.flush()
+        return owner.id
