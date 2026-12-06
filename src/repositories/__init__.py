@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.orm import Session
 
 from src.models import Ban, Base, Player, Server, ServerLog, ServerSettings, User
@@ -47,6 +47,10 @@ class UserRepository(_Repository[User, int]):
 
 class ServerRepository(_Repository[Server, int]):
     model = Server
+
+    def get_for_update(self, server_id: int) -> Server | None:
+        statement = select(Server).where(Server.id == server_id).with_for_update()
+        return self.db.scalar(statement.execution_options(populate_existing=True))
 
     def get_by_address(self, host: str, port: int) -> Server | None:
         return self.db.scalar(select(Server).where(Server.host == host, Server.port == port))
@@ -117,6 +121,25 @@ class SessionRepository(_Repository[PlaySession, int]):
         )
         return self.db.scalar(statement)
 
+    def count_active(self, server_id: int) -> int:
+        statement = select(func.count()).select_from(PlaySession).where(
+            PlaySession.server_id == server_id, PlaySession.ended_at.is_(None),
+        )
+        return self.db.scalars(statement).one()
+
+    def start(self, server_id: int, player_uuid: UUID) -> PlaySession:
+        statement = insert(PlaySession).values(
+            server_id=server_id, player_uuid=player_uuid, started_at=func.clock_timestamp(),
+        ).returning(PlaySession)
+        return self.db.scalars(statement).one()
+
+    def end_active(self, server_id: int, player_uuid: UUID, session_id: int) -> PlaySession | None:
+        statement = update(PlaySession).where(
+            PlaySession.id == session_id, PlaySession.server_id == server_id,
+            PlaySession.player_uuid == player_uuid, PlaySession.ended_at.is_(None),
+        ).values(ended_at=func.greatest(PlaySession.started_at, func.clock_timestamp())).returning(PlaySession)
+        return self.db.scalar(statement)
+
     def list_by_server(self, server_id: int) -> list[PlaySession]:
         statement = select(PlaySession).where(PlaySession.server_id == server_id)
         return list(self.db.scalars(statement.order_by(PlaySession.started_at.desc(), PlaySession.id.desc())))
@@ -124,6 +147,12 @@ class SessionRepository(_Repository[PlaySession, int]):
 
 class BanRepository(_Repository[Ban, tuple[int, UUID]]):
     model = Ban
+
+    def remove(self, server_id: int, player_uuid: UUID) -> bool:
+        statement = delete(Ban).where(
+            Ban.server_id == server_id, Ban.player_uuid == player_uuid,
+        ).returning(Ban.server_id)
+        return self.db.scalar(statement) is not None
 
     def list_by_server(self, server_id: int) -> list[Ban]:
         statement = select(Ban).where(Ban.server_id == server_id).order_by(Ban.player_uuid)

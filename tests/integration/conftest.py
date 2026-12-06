@@ -3,15 +3,18 @@ import re
 import subprocess
 import sys
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
-from src.database import get_database_url
+from src.database import get_database_url, get_db_session
+from src.main import app
 from src.models import Ban, Player, Server, ServerLog, ServerSettings, Session, User
 
 
@@ -212,3 +215,37 @@ def read_dataset(test_session_factory):
         db.add(ServerLog(server_id=servers[1]["id"], occurred_at=base, event_type="status_changed", message="Other"))
         db.flush()
         return servers, [(log.id, log.event_type) for log in reversed(logs)]
+
+
+@dataclass(frozen=True)
+class GameplayRecords:
+    server_id: int
+    other_server_id: int
+    player_uuid: UUID
+    other_player_uuid: UUID
+
+
+@pytest.fixture
+def gameplay_records(creation_sessions):
+    with creation_sessions.begin() as db:
+        owner = User(username="gameplay_owner")
+        servers = [
+            Server(owner=owner, host=f"{host}.example.test", minecraft_version="1.21.4", status="online", max_players=1)
+            for host in ("gameplay", "other-gameplay")
+        ]
+        players = [Player(uuid=uuid4(), nickname=nickname) for nickname in ("Builder", "Miner")]
+        db.add_all([*servers, *players])
+        db.flush()
+        return GameplayRecords(servers[0].id, servers[1].id, players[0].uuid, players[1].uuid)
+
+
+@pytest.fixture
+def gameplay_client(creation_sessions, monkeypatch):
+    def override_db():
+        with creation_sessions() as db:
+            yield db
+
+    with monkeypatch.context() as patch:
+        patch.setitem(app.dependency_overrides, get_db_session, override_db)
+        with TestClient(app) as client:
+            yield client

@@ -122,3 +122,83 @@ LIMIT :limit OFFSET :offset;
 В ізольованій БД SQL та API повернули `survival-world.example.test`, власника `oak_mapper` і `logs.total = 2`. Першою була подія `status_changed` з ID 90 і часом `2026-11-30T18:00:00Z`.
 
 Деталі можна знайти за PK `servers.id`. Індекс `idx_server_logs_server_occurred_id` підтримує відбір за ID сервера й потрібне сортування, а `event_type` перевіряється додатково. На малому наборі послідовне сканування теж може коштувати дешевше.
+
+## Реєстрація гравця
+
+`POST /players` вставляє UUID і перевірений нікнейм. Первинний ключ `players_pkey` розв’язує також конкурентну реєстрацію того самого UUID. SQLSTATE `23505` для цього ключа відповідає HTTP 409.
+
+```sql
+INSERT INTO players (uuid, nickname)
+VALUES (:player_uuid, :nickname)
+RETURNING uuid, nickname;
+```
+
+## Підключення, відключення, бан і розбан
+
+Кожна з чотирьох операцій відкриває транзакцію й першим запитом блокує рядок сервера. Подальші перевірки виконуються окремими SQL-запитами. За рівня ізоляції `READ COMMITTED` запит після очікування блокування бачить дані попередньої завершеної транзакції. Зміна статусу сервера має дотримуватися того самого порядку блокувань.
+
+```sql
+SELECT id, status, max_players
+FROM servers
+WHERE id = :server_id
+FOR UPDATE;
+```
+
+### Підключення (`join`)
+
+Сервіс перевіряє наявність гравця, статус `online` у заблокованому рядку, відсутність бану й активної сесії. Місткість порівнюється з фактичним числом активних підключень. Після цих перевірок PostgreSQL фіксує час початку через `clock_timestamp()`.
+
+```sql
+SELECT uuid FROM players WHERE uuid = :player_uuid;
+
+SELECT server_id, player_uuid FROM bans
+WHERE server_id = :server_id AND player_uuid = :player_uuid;
+
+SELECT id FROM sessions
+WHERE server_id = :server_id AND player_uuid = :player_uuid AND ended_at IS NULL;
+
+SELECT count(*) FROM sessions
+WHERE server_id = :server_id AND ended_at IS NULL;
+
+INSERT INTO sessions (server_id, player_uuid, started_at)
+VALUES (:server_id, :player_uuid, clock_timestamp())
+RETURNING id, server_id, player_uuid, started_at, ended_at;
+```
+
+Частковий унікальний індекс `uq_sessions_active_server_player` додатково захищає пару «сервер, гравець» від дублювання активних рядків. Якщо `COUNT(*)` досягнув `max_players`, сервіс повертає HTTP 409 до вставки.
+
+### Відключення (`leave`)
+
+`session_id` береться з відповіді на `join`. Умови `WHERE` захищають історію та інші сесії від випадкового оновлення. `GREATEST` гарантує `ended_at >= started_at` навіть після корекції годинника. Нуль оновлених рядків відповідає HTTP 404.
+
+```sql
+UPDATE sessions
+SET ended_at = GREATEST(started_at, clock_timestamp())
+WHERE id = :session_id AND server_id = :server_id
+  AND player_uuid = :player_uuid AND ended_at IS NULL
+RETURNING id, server_id, player_uuid, started_at, ended_at;
+```
+
+### Бан і розбан
+
+Під час бану після блокування сервера повторно використовується перевірка гравця й бану з `join`. Чинний бан має ключ `(server_id, player_uuid)` і повертає HTTP 409 при повторній спробі. Сесія, відкрита до бану, завершується звичайним `leave`. Якщо бан зафіксовано першим, наступний `join` побачить блокування. `DELETE` знімає бан лише для вказаної пари та повертає HTTP 404, якщо рядка немає.
+
+```sql
+INSERT INTO bans (server_id, player_uuid, reason)
+VALUES (:server_id, :player_uuid, :reason)
+RETURNING server_id, player_uuid, banned_at, reason;
+
+DELETE FROM bans
+WHERE server_id = :server_id AND player_uuid = :player_uuid
+RETURNING server_id;
+```
+
+### Журнал і rollback
+
+Після успішної зміни сервіс додає `player_connected`, `player_disconnected`, `player_banned` або `player_unbanned` до журналу сервера в тій самій транзакції. Повідомлення містить UUID, для підключення й відключення також ID сесії, а для бану вказану причину. Сервіс повертає відповідь після `COMMIT`. Якщо PostgreSQL відхиляє подію журналу, `ROLLBACK` відкочує також вставку чи завершення сесії, накладення або видалення бану. Рядок сервера залишається заблокованим до завершення транзакції.
+
+```sql
+INSERT INTO server_logs (server_id, event_type, message)
+VALUES (:server_id, :event_type, :message)
+RETURNING id, occurred_at;
+```
