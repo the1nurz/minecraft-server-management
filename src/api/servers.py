@@ -1,11 +1,14 @@
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
 
 from src.database import get_db_session
-from src.schemas.server import ServerCreate, ServerResponse
+from src.schemas.server import (
+    ServerCreate, ServerDetailResponse, ServerListQuery, ServerListResponse, ServerLogQuery, ServerResponse,
+)
+from src.services.server_read_service import ServerNotFoundError, get_server_details, list_servers
 from src.services.server_service import OwnerNotFoundError, ServerAddressConflictError, create_server
 
 
@@ -34,4 +37,41 @@ def register_server(payload: ServerCreate, db: Annotated[Session, Depends(get_db
         raise HTTPException(status.HTTP_409_CONFLICT, "Сервер із цією адресою та портом уже існує.") from None
     except Exception as error:
         logger.error("Server registration failed (%s)", type(error).__name__)
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Внутрішня помилка сервера.") from None
+
+
+@router.get(
+    "/servers",
+    response_model=ServerListResponse,
+    summary="Отримати список Minecraft-серверів",
+    description="Повертає одну сторінку серверів із власниками й налаштуваннями та кількість усіх збігів.",
+    responses={500: {"description": "Внутрішня помилка сервера"}},
+)
+def read_servers(
+    query: Annotated[ServerListQuery, Query()], db: Annotated[Session, Depends(get_db_session)]
+) -> ServerListResponse:
+    try:
+        return list_servers(db, query)
+    except Exception as error:
+        logger.error("Server list failed (%s)", type(error).__name__)
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Внутрішня помилка сервера.") from None
+
+
+@router.get(
+    "/servers/{server_id}",
+    response_model=ServerDetailResponse,
+    summary="Отримати подробиці Minecraft-сервера",
+    description="Повертає сервер, власника, налаштування і сторінку подій журналу від найновіших до найстаріших.",
+    responses={404: {"description": "Сервер не знайдено"}, 500: {"description": "Внутрішня помилка сервера"}},
+)
+def read_server_details(
+    server_id: Annotated[int, Path(gt=0, le=2**63 - 1, description="ID сервера")],
+    query: Annotated[ServerLogQuery, Query()], db: Annotated[Session, Depends(get_db_session)],
+) -> ServerDetailResponse:
+    try:
+        return get_server_details(db, server_id, query)
+    except ServerNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Сервер не знайдено.") from None
+    except Exception as error:
+        logger.error("Server details failed (%s)", type(error).__name__)
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Внутрішня помилка сервера.") from None

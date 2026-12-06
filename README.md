@@ -154,6 +154,97 @@ docker compose exec -e RUN_MIGRATION_TESTS=1 app python -m pytest -p no:cachepro
 
 Повторіть той самий запит, щоб отримати HTTP 409. Перевірити три пов’язані записи можна [запитом PostgreSQL](docs/queries.md#перевірка-результату-в-postgresql).
 
+## Перегляд серверів
+
+`GET /servers` повертає сервери з власниками та налаштуваннями. У відповіді є `items`, `total`, `page`, `page_size` і `total_pages`. `total` рахується після всіх фільтрів, а `total_pages` округлюється вгору. Порожній результат або сторінка поза діапазоном повертають HTTP 200 із порожнім `items`.
+
+| Параметр | Значення |
+| --- | --- |
+| `status` | `online`, `offline` або `maintenance` |
+| `owner_id` | Додатний ID власника |
+| `minecraft_version` | Точна версія гри |
+| `game_mode` | `survival`, `creative`, `adventure` або `spectator` |
+| `difficulty` | `peaceful`, `easy`, `normal` або `hard` |
+| `search` | Підрядок `host` без урахування регістру. `%`, `_` та `/` є звичайними символами |
+| `min_players` | Мінімальне значення `max_players`, від нуля |
+| `sort_by` | `id`, `host`, `port`, `status`, `max_players` або `minecraft_version`. Типово `id` |
+| `sort_order` | `asc` або `desc`. Типово `asc` |
+| `page`, `page_size` | Сторінка від 1, розмір від 1 до 100. Типово 1 і 10 |
+
+Зовнішні пробіли текстових фільтрів обрізаються. Порожній текстовий параметр дає HTTP 422. Під час сортування за неунікальним полем однакові значення впорядковуються за `id ASC`. Межі OFFSET-сторінок можуть зсуватися, якщо між запитами додати або видалити записи.
+
+`GET /servers/{server_id}` повертає сервер із власником, налаштуваннями й окремою сторінкою журналу в `logs`. `event_type` задає точний тип події. `logs_page` та `logs_page_size` мають ті самі межі й типові значення, що й пагінація списку. Події сортуються за `occurred_at DESC, id DESC`. Відсутність подій дає порожній `logs.items`.
+
+`settings: null` у списку або деталях є захисною поведінкою читання для наявного сервера без рядка налаштувань. Успішний `POST /servers` повертає об’єкт `settings` після збереження сервера, налаштувань і події створення в одній транзакції.
+
+| HTTP | Результат для GET |
+| --- | --- |
+| `200 OK` | Сторінка списку або деталі сервера зі сторінкою журналу |
+| `404 Not Found` | Сервер із указаним ID відсутній |
+| `422 Unprocessable Entity` | Некоректний шлях або параметри запиту |
+| `500 Internal Server Error` | Внутрішня помилка читання |
+
+- [Перші три сервери](http://127.0.0.1:8000/servers?page=1&page_size=3)
+- [Пошук серверів за адресою](http://127.0.0.1:8000/servers?search=SURVIVAL)
+- [Онлайн-сервери за місткістю](http://127.0.0.1:8000/servers?status=online&sort_by=max_players&sort_order=desc)
+- [Сервер 1 і події зміни статусу](http://127.0.0.1:8000/servers/1?event_type=status_changed&logs_page_size=1)
+
+Фактична відповідь на `GET /servers?search=survival-world.example.test&page_size=1` після завантаження демонстраційних даних.
+
+```json
+{
+  "items": [{
+    "id": 1,
+    "owner_id": 1,
+    "owner": {"id": 1, "username": "oak_mapper"},
+    "host": "survival-world.example.test",
+    "port": 25565,
+    "minecraft_version": "1.21.1",
+    "status": "online",
+    "max_players": 24,
+    "settings": {
+      "server_id": 1, "game_mode": "survival", "difficulty": "normal",
+      "pvp_enabled": true, "whitelist_enabled": false
+    }
+  }],
+  "total": 1,
+  "page": 1,
+  "page_size": 1,
+  "total_pages": 1
+}
+```
+
+Фактична відповідь на `GET /servers/1?event_type=status_changed&logs_page_size=1`.
+
+```json
+{
+  "id": 1,
+  "owner_id": 1,
+  "owner": {"id": 1, "username": "oak_mapper"},
+  "host": "survival-world.example.test",
+  "port": 25565,
+  "minecraft_version": "1.21.1",
+  "status": "online",
+  "max_players": 24,
+  "settings": {
+    "server_id": 1, "game_mode": "survival", "difficulty": "normal",
+    "pvp_enabled": true, "whitelist_enabled": false
+  },
+  "logs": {
+    "items": [{
+      "id": 90, "event_type": "status_changed", "occurred_at": "2026-11-30T18:00:00Z",
+      "message": "Поточний статус: online"
+    }],
+    "total": 2,
+    "page": 1,
+    "page_size": 1,
+    "total_pages": 2
+  }
+}
+```
+
+[Параметризовані SQL-запити для обох маршрутів](docs/queries.md#список-minecraft-серверів)
+
 ## Перевірка API та бази даних
 
 За стандартного `APP_PORT` API доступне на <http://127.0.0.1:8000/>, Swagger UI — на <http://127.0.0.1:8000/docs>. Якщо змінено порт, оновіть адреси та значення `$apiUrl` у прикладі.

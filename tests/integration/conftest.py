@@ -3,7 +3,7 @@ import re
 import subprocess
 import sys
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -169,3 +169,46 @@ def committed_owner_id(creation_sessions):
         db.add(owner)
         db.flush()
         return owner.id
+
+
+@pytest.fixture(scope="module")
+def read_dataset(test_session_factory):
+    with test_session_factory.begin() as db:
+        owners = [User(username="read_owner"), User(username="other_owner")]
+        db.add_all(owners)
+        db.flush()
+        specs = [
+            ("alpha",       0, 25565, "1.21.1", "online",      30, "survival", "normal"),
+            ("beta",        1, 25565, "1.20.1", "offline",     10, "creative", "peaceful"),
+            ("gamma",       0, 25566, "1.21.1", "online",      30, "creative", "hard"),
+            ("delta",       1, 25565, "1.21.4", "maintenance", 20, "survival", "hard"),
+            ("second-alpha-realm", 1, 25566, "1.21.4", "online", 30, "survival", "normal"),
+            ("epsilon",     0, 25565, "1.20.1", "offline",     10, "adventure", "easy"),
+            ("zeta",        0, 25566, "1.21.1", "online",      30, "survival", "normal"),
+            ("legacy",      1, 25565, "1.21.4", "offline",      4, None, None),
+        ]
+        servers = []
+        for host, owner, port, version, status, capacity, mode, difficulty in specs:
+            server = Server(
+                owner_id=owners[owner].id, host=f"{host}.example.test", port=port,
+                minecraft_version=version, status=status, max_players=capacity,
+            )
+            db.add(server)
+            if mode is not None:
+                db.add(ServerSettings(server=server, game_mode=mode, difficulty=difficulty))
+            db.flush()
+            servers.append({
+                "id": server.id, "host": server.host, "owner_id": server.owner_id,
+                "port": port, "minecraft_version": version, "status": status, "max_players": capacity,
+            })
+
+        base = datetime(2026, 12, 1, tzinfo=UTC)
+        logs = [
+            ServerLog(server_id=servers[0]["id"], occurred_at=base + timedelta(minutes=index // 2),
+                      event_type="status_changed" if index % 3 == 0 else "player_joined", message=f"Event {index}")
+            for index in range(12)
+        ]
+        db.add_all(logs)
+        db.add(ServerLog(server_id=servers[1]["id"], occurred_at=base, event_type="status_changed", message="Other"))
+        db.flush()
+        return servers, [(log.id, log.event_type) for log in reversed(logs)]

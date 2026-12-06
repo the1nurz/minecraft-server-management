@@ -1,10 +1,22 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.models import Ban, Base, Player, Server, ServerLog, ServerSettings, User
 from src.models import Session as PlaySession
+from src.schemas.server import ServerListQuery
+
+
+type ServerWithDetails = tuple[Server, User, ServerSettings | None]
+SERVER_SORT_COLUMNS = {
+    "id": Server.id,
+    "host": Server.host,
+    "port": Server.port,
+    "status": Server.status,
+    "max_players": Server.max_players,
+    "minecraft_version": Server.minecraft_version,
+}
 
 
 class _Repository[Record: Base, Key]:
@@ -42,6 +54,48 @@ class ServerRepository(_Repository[Server, int]):
     def list_by_owner(self, owner_id: int) -> list[Server]:
         statement = select(Server).where(Server.owner_id == owner_id).order_by(Server.id)
         return list(self.db.scalars(statement))
+
+    @staticmethod
+    def _details_query():
+        return (
+            select(Server, User, ServerSettings)
+            .select_from(Server)
+            .join(User, Server.owner_id == User.id)
+            .outerjoin(ServerSettings, Server.id == ServerSettings.server_id)
+        )
+
+    def _filtered_query(self, query: ServerListQuery):
+        statement = self._details_query()
+        if query.status is not None:
+            statement = statement.where(Server.status == query.status)
+        if query.owner_id is not None:
+            statement = statement.where(Server.owner_id == query.owner_id)
+        if query.minecraft_version is not None:
+            statement = statement.where(Server.minecraft_version == query.minecraft_version)
+        if query.game_mode is not None:
+            statement = statement.where(ServerSettings.game_mode == query.game_mode)
+        if query.difficulty is not None:
+            statement = statement.where(ServerSettings.difficulty == query.difficulty)
+        if query.search is not None:
+            statement = statement.where(Server.host.icontains(query.search, autoescape=True))
+        if query.min_players is not None:
+            statement = statement.where(Server.max_players >= query.min_players)
+        return statement
+
+    def list_filtered(self, query: ServerListQuery, offset: int) -> list[ServerWithDetails]:
+        column = SERVER_SORT_COLUMNS[query.sort_by]
+        order = column.desc() if query.sort_order == "desc" else column.asc()
+        statement = self._filtered_query(query).order_by(order)
+        if query.sort_by != "id":
+            statement = statement.order_by(Server.id.asc())
+        statement = statement.limit(query.page_size).offset(offset)
+        return list(self.db.execute(statement).tuples())
+
+    def count_filtered(self, query: ServerListQuery) -> int:
+        return self.db.scalar(self._filtered_query(query).with_only_columns(func.count())) or 0
+
+    def get_details(self, server_id: int) -> ServerWithDetails | None:
+        return self.db.execute(self._details_query().where(Server.id == server_id)).tuples().one_or_none()
 
 
 class ServerSettingsRepository(_Repository[ServerSettings, int]):
@@ -82,3 +136,18 @@ class ServerLogRepository(_Repository[ServerLog, int]):
     def list_by_server(self, server_id: int) -> list[ServerLog]:
         statement = select(ServerLog).where(ServerLog.server_id == server_id)
         return list(self.db.scalars(statement.order_by(ServerLog.occurred_at.desc(), ServerLog.id.desc())))
+
+    @staticmethod
+    def _filtered_query(server_id: int, event_type: str | None):
+        statement = select(ServerLog).select_from(ServerLog).where(ServerLog.server_id == server_id)
+        if event_type is not None:
+            statement = statement.where(ServerLog.event_type == event_type)
+        return statement
+
+    def list_page(self, server_id: int, event_type: str | None, limit: int, offset: int) -> list[ServerLog]:
+        statement = self._filtered_query(server_id, event_type)
+        statement = statement.order_by(ServerLog.occurred_at.desc(), ServerLog.id.desc()).limit(limit).offset(offset)
+        return list(self.db.scalars(statement))
+
+    def count_filtered(self, server_id: int, event_type: str | None) -> int:
+        return self.db.scalar(self._filtered_query(server_id, event_type).with_only_columns(func.count())) or 0

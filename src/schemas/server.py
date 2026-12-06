@@ -1,9 +1,9 @@
 import re
 from datetime import datetime
 from ipaddress import IPv4Address, ip_address
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 
 GameMode = Literal["survival", "creative", "adventure", "spectator"]
@@ -112,3 +112,91 @@ class ServerResponse(BaseModel):
     max_players: int
     settings: ServerSettingsResponse
     creation_event: ServerCreatedEventResponse
+
+
+ServerStatus = Literal["online", "offline", "maintenance"]
+ServerSort = Literal["id", "host", "port", "status", "max_players", "minecraft_version"]
+FilterText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, pattern=r"^[^\x00]+$")]
+
+
+class ServerListQuery(BaseModel):
+    status: ServerStatus | None = Field(default=None, description="Статус сервера")
+    owner_id: int | None = Field(default=None, gt=0, le=2**63 - 1, description="ID власника")
+    minecraft_version: FilterText | None = Field(default=None, description="Точна версія Minecraft")
+    game_mode: GameMode | None = Field(default=None, description="Режим гри")
+    difficulty: Difficulty | None = Field(default=None, description="Складність гри")
+    search: FilterText | None = Field(
+        default=None, description="Підрядок host без урахування регістру. % та _ є літеральними символами."
+    )
+    min_players: int | None = Field(default=None, ge=0, le=2**31 - 1, description="Мінімальна місткість max_players")
+    sort_by: ServerSort = Field(default="id", description="Поле сортування")
+    sort_order: Literal["asc", "desc"] = Field(default="asc", description="Напрямок сортування")
+    page: int = Field(default=1, ge=1, description="Номер сторінки")
+    page_size: int = Field(default=10, ge=1, le=100, description="Розмір сторінки")
+
+
+class ServerLogQuery(BaseModel):
+    event_type: FilterText | None = Field(default=None, description="Точний тип події журналу")
+    logs_page: int = Field(default=1, ge=1, description="Номер сторінки журналу")
+    logs_page_size: int = Field(default=10, ge=1, le=100, description="Розмір сторінки журналу")
+
+
+class ServerOwnerResponse(BaseModel):
+    id: int
+    username: str
+
+
+class ServerListItem(BaseModel):
+    id: int
+    owner_id: int
+    owner: ServerOwnerResponse
+    host: str
+    port: int
+    minecraft_version: str
+    status: ServerStatus
+    max_players: int
+    settings: ServerSettingsResponse | None
+
+
+class ServerLogItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    event_type: str
+    occurred_at: datetime
+    message: str
+
+
+class _PageResponse[Item](BaseModel):
+    items: list[Item]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+SERVER_ITEM_EXAMPLE = {
+    "id": 1, "owner_id": 1, "owner": {"id": 1, "username": "oak_mapper"},
+    "host": "survival-world.example.test", "port": 25565, "minecraft_version": "1.21.1",
+    "status": "online", "max_players": 24,
+    "settings": {"server_id": 1, "game_mode": "survival", "difficulty": "normal",
+                 "pvp_enabled": True, "whitelist_enabled": False},
+}
+
+
+class ServerListResponse(_PageResponse[ServerListItem]):
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        "items": [SERVER_ITEM_EXAMPLE], "total": 1, "page": 1, "page_size": 10, "total_pages": 1,
+    }]})
+
+
+class ServerLogPage(_PageResponse[ServerLogItem]):
+    pass
+
+
+class ServerDetailResponse(ServerListItem):
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        **SERVER_ITEM_EXAMPLE, "logs": {"items": [], "total": 0, "page": 1, "page_size": 10, "total_pages": 0},
+    }]})
+
+    logs: ServerLogPage
