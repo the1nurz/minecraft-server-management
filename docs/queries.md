@@ -202,3 +202,28 @@ INSERT INTO server_logs (server_id, event_type, message)
 VALUES (:server_id, :event_type, :message)
 RETURNING id, occurred_at;
 ```
+
+## Зміна статусу сервера
+
+`PATCH /servers/{server_id}/status` змінює доступність сервера. Сервіс відкриває транзакцію й читає поточний стан під тим самим блокуванням, що й `join`, `leave`, бан та розбан. Відсутній рядок дає HTTP `404`. Рівність поточного й нового статусів дає HTTP `200` із `closed_sessions: 0` після одного `SELECT FOR UPDATE`. Для різних статусів дозволені всі переходи в межах `online`, `offline` і `maintenance`.
+
+```sql
+SELECT id, status FROM servers WHERE id = :server_id FOR UPDATE;
+
+UPDATE servers SET status = :new_status WHERE id = :server_id;
+
+WITH closure_time AS MATERIALIZED (SELECT clock_timestamp() AS at)
+UPDATE sessions
+SET ended_at = GREATEST(sessions.started_at, (SELECT at FROM closure_time))
+WHERE sessions.server_id = :server_id AND sessions.ended_at IS NULL;
+
+INSERT INTO server_logs (server_id, event_type, message)
+VALUES (:server_id, 'status_changed', :message)
+RETURNING id, occurred_at;
+```
+
+`UPDATE sessions` виконується лише при переході в `offline` або `maintenance`. PostgreSQL обчислює `clock_timestamp()` один раз для всього оновлення. `GREATEST` захищає обмеження `ended_at >= started_at`, якщо годинник змістився назад. `closed_sessions` дорівнює кількості рядків, змінених цим запитом. Завершені сесії й сесії інших серверів виключені умовою `WHERE`. При переході в `online` попередня історія лишається закритою.
+
+Сервіс створює одну подію `status_changed` і підтверджує транзакцію лише після підготовки відповіді. Помилка журналювання викликає `ROLLBACK` статусу та всіх завершень сесій. Якщо першим зафіксовано `join`, зміна статусу закриває щойно створену сесію. Якщо першою зафіксовано зміну статусу в `offline` або `maintenance`, `join` бачить цей стан і повертає `409`. При повторному `PATCH` після очікування блокування застосунок порівнює ціль саме з останнім зафіксованим статусом.
+
+Для сервера `1` із двома активними сесіями SQL і API повернули перехід `online` → `offline` та `closed_sessions = 2`. Повторний `PATCH` дав `previous_status = offline` і `closed_sessions = 0`. [Приклади JSON і демонстрація у Swagger](../README.md#зміна-статусу-сервера)

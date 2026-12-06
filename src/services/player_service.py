@@ -1,17 +1,12 @@
-from collections.abc import Iterator
-from contextlib import contextmanager
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.models import Ban, Player, Server, ServerLog
-from src.repositories import BanRepository, PlayerRepository, ServerLogRepository, ServerRepository, SessionRepository
+from src.models import Ban, Player, ServerLog
+from src.repositories import BanRepository, PlayerRepository, ServerLogRepository, SessionRepository
 from src.schemas.player import BanCreate, BanResponse, LeaveRequest, PlayerCreate, PlayerResponse, SessionResponse
-
-
-class ResourceNotFoundError(Exception):
-    pass
+from src.services.server_service import ResourceNotFoundError, locked_server
 
 
 class PlayerConflictError(Exception):
@@ -36,15 +31,6 @@ def register_player(db: Session, payload: PlayerCreate) -> PlayerResponse:
         raise
 
 
-@contextmanager
-def _locked_server(db: Session, server_id: int) -> Iterator[Server]:
-    with db.begin():
-        server = ServerRepository(db).get_for_update(server_id)
-        if server is None:
-            raise ResourceNotFoundError("Сервер не знайдено.")
-        yield server
-
-
 def _require_player(db: Session, player_uuid: UUID) -> None:
     if PlayerRepository(db).get(player_uuid) is None:
         raise ResourceNotFoundError("Гравця не знайдено.")
@@ -57,7 +43,7 @@ def _log(db: Session, server_id: int, event_type: str, message: str) -> None:
 def join_server(db: Session, server_id: int, player_uuid: UUID) -> SessionResponse:
     sessions = SessionRepository(db)
     try:
-        with _locked_server(db, server_id) as server:
+        with locked_server(db, server_id) as server:
             _require_player(db, player_uuid)
             if server.status != "online":
                 raise PlayerConflictError("Сервер не приймає підключення.")
@@ -80,7 +66,7 @@ def join_server(db: Session, server_id: int, player_uuid: UUID) -> SessionRespon
 
 
 def leave_server(db: Session, server_id: int, payload: LeaveRequest) -> SessionResponse:
-    with _locked_server(db, server_id):
+    with locked_server(db, server_id):
         session = SessionRepository(db).end_active(server_id, payload.player_uuid, payload.session_id)
         if session is None:
             raise ResourceNotFoundError("Активну сесію не знайдено.")
@@ -92,7 +78,7 @@ def ban_player(db: Session, server_id: int, payload: BanCreate) -> BanResponse:
     player_uuid = payload.player_uuid
     bans = BanRepository(db)
     try:
-        with _locked_server(db, server_id):
+        with locked_server(db, server_id):
             _require_player(db, player_uuid)
             if bans.get((server_id, player_uuid)) is not None:
                 raise PlayerConflictError("Гравця вже заблоковано на цьому сервері.")
@@ -111,7 +97,7 @@ def ban_player(db: Session, server_id: int, payload: BanCreate) -> BanResponse:
 
 
 def unban_player(db: Session, server_id: int, player_uuid: UUID) -> None:
-    with _locked_server(db, server_id):
+    with locked_server(db, server_id):
         if not BanRepository(db).remove(server_id, player_uuid):
             raise ResourceNotFoundError("Блокування гравця на цьому сервері не знайдено.")
         _log(db, server_id, "player_unbanned", f"Розблоковано гравця {player_uuid}.")

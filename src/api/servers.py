@@ -7,9 +7,12 @@ from sqlalchemy.orm import Session
 from src.database import get_db_session
 from src.schemas.server import (
     ServerCreate, ServerDetailResponse, ServerListQuery, ServerListResponse, ServerLogQuery, ServerResponse,
+    ServerStatusResponse, ServerStatusUpdate,
 )
 from src.services.server_read_service import ServerNotFoundError, get_server_details, list_servers
-from src.services.server_service import OwnerNotFoundError, ServerAddressConflictError, create_server
+from src.services.server_service import (
+    OwnerNotFoundError, ResourceNotFoundError, ServerAddressConflictError, create_server, update_server_status,
+)
 
 
 router = APIRouter(tags=["Сервери"])
@@ -74,4 +77,25 @@ def read_server_details(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Сервер не знайдено.") from None
     except Exception as error:
         logger.error("Server details failed (%s)", type(error).__name__)
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Внутрішня помилка сервера.") from None
+
+
+@router.patch(
+    "/servers/{server_id}/status",
+    response_model=ServerStatusResponse,
+    summary="Змінити статус Minecraft-сервера",
+    description="При переході в offline або maintenance завершує активні сесії та записує зміну в журнал.",
+    responses={404: {"description": "Сервер не знайдено"}, 500: {"description": "Внутрішня помилка сервера"}},
+)
+def patch_server_status(
+    server_id: Annotated[int, Path(gt=0, le=2**63 - 1, description="ID сервера")],
+    payload: ServerStatusUpdate,
+    db: Annotated[Session, Depends(get_db_session)],
+) -> ServerStatusResponse:
+    try:
+        return update_server_status(db, server_id, payload.status)
+    except ResourceNotFoundError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from None
+    except Exception as error:
+        logger.error("Server status update failed (%s)", type(error).__name__)
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Внутрішня помилка сервера.") from None

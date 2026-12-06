@@ -1,9 +1,14 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.models import Server, ServerLog, ServerSettings
-from src.repositories import ServerLogRepository, ServerRepository, ServerSettingsRepository, UserRepository
-from src.schemas.server import ServerCreate, ServerCreatedEventResponse, ServerResponse, ServerSettingsResponse
+from src.repositories import ServerLogRepository, ServerRepository, ServerSettingsRepository, SessionRepository, UserRepository
+from src.schemas.server import (
+    ServerCreate, ServerCreatedEventResponse, ServerResponse, ServerSettingsResponse, ServerStatus, ServerStatusResponse,
+)
 
 
 class OwnerNotFoundError(Exception):
@@ -12,6 +17,19 @@ class OwnerNotFoundError(Exception):
 
 class ServerAddressConflictError(Exception):
     pass
+
+
+class ResourceNotFoundError(Exception):
+    pass
+
+
+@contextmanager
+def locked_server(db: Session, server_id: int) -> Iterator[Server]:
+    with db.begin():
+        server = ServerRepository(db).get_for_update(server_id)
+        if server is None:
+            raise ResourceNotFoundError("Сервер не знайдено.")
+        yield server
 
 
 def create_server(db: Session, payload: ServerCreate) -> ServerResponse:
@@ -61,3 +79,22 @@ def create_server(db: Session, payload: ServerCreate) -> ServerResponse:
         raise
 
     return response
+
+
+def update_server_status(db: Session, server_id: int, status: ServerStatus) -> ServerStatusResponse:
+    with locked_server(db, server_id) as server:
+        previous_status = server.status
+        closed_sessions = 0
+        if previous_status != status:
+            server.status = status
+            db.flush()
+            if status in ("offline", "maintenance"):
+                closed_sessions = SessionRepository(db).end_all_active(server_id)
+            ServerLogRepository(db).add(ServerLog(
+                server_id=server_id,
+                event_type="status_changed",
+                message=f"Статус змінено з {previous_status} на {status}. Завершено сесій: {closed_sessions}.",
+            ))
+        return ServerStatusResponse(
+            server_id=server_id, previous_status=previous_status, status=status, closed_sessions=closed_sessions,
+        )

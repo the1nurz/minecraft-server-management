@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 from src.database import get_db_session
 from src.schemas.player import BanCreate, BanResponse, JoinRequest, LeaveRequest, PlayerCreate, PlayerResponse, SessionResponse
 from src.services.player_service import (
-    PlayerConflictError, ResourceNotFoundError, ban_player, join_server, leave_server, register_player, unban_player,
+    PlayerConflictError, ban_player, join_server, leave_server, register_player, unban_player,
 )
+from src.services.server_service import ResourceNotFoundError
 
 
 router = APIRouter(tags=["Гравці, сесії та блокування"])

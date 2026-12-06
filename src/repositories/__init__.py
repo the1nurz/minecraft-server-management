@@ -140,6 +140,14 @@ class SessionRepository(_Repository[PlaySession, int]):
         ).values(ended_at=func.greatest(PlaySession.started_at, func.clock_timestamp())).returning(PlaySession)
         return self.db.scalar(statement)
 
+    def end_all_active(self, server_id: int) -> int:
+        closure_time = select(func.clock_timestamp().label("at")).cte("closure_time").prefix_with("MATERIALIZED")
+        ended_at = select(closure_time.c.at).scalar_subquery()
+        statement = update(PlaySession.__table__).where(
+            PlaySession.server_id == server_id, PlaySession.ended_at.is_(None),
+        ).values(ended_at=func.greatest(PlaySession.started_at, ended_at))
+        return self.db.execute(statement).rowcount
+
     def list_by_server(self, server_id: int) -> list[PlaySession]:
         statement = select(PlaySession).where(PlaySession.server_id == server_id)
         return list(self.db.scalars(statement.order_by(PlaySession.started_at.desc(), PlaySession.id.desc())))

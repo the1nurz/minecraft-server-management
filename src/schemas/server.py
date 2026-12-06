@@ -119,6 +119,19 @@ ServerSort = Literal["id", "host", "port", "status", "max_players", "minecraft_v
 FilterText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, pattern=r"^[^\x00]+$")]
 
 
+class ServerStatusUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"status": "offline"}]})
+
+    status: ServerStatus
+
+
+class ServerStatusResponse(BaseModel):
+    server_id: int
+    previous_status: ServerStatus
+    status: ServerStatus
+    closed_sessions: int
+
+
 class ServerListQuery(BaseModel):
     status: ServerStatus | None = Field(default=None, description="Статус сервера")
     owner_id: int | None = Field(default=None, gt=0, le=2**63 - 1, description="ID власника")

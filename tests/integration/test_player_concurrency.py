@@ -5,7 +5,7 @@ from time import monotonic
 import pytest
 from sqlalchemy import event, select, text
 
-from src.models import Ban, ServerLog, Session as PlaySession
+from src.models import Ban, Server, ServerLog, Session as PlaySession
 
 
 @pytest.fixture
@@ -25,6 +25,7 @@ def race_server_writes(observer, first_request, second_request):
 
     def before_lock(connection, _cursor, statement, _params, _context, _many):
         if statement.endswith("FOR UPDATE"):
+            connection.exec_driver_sql("SET LOCAL statement_timeout = '12s'")
             pids.append(connection.connection.driver_connection.info.backend_pid)
             if len(pids) == 2:
                 second_is_querying.set()
@@ -116,3 +117,96 @@ def test_concurrent_join_and_ban(gameplay_client, gameplay_records, observer, ba
         ]
         assert logs == ["player_connected", "player_banned"]
         assert join().status_code == 409
+
+
+@pytest.mark.parametrize("second_status", ["maintenance", "offline"], ids=["different_statuses", "same_status"])
+def test_concurrent_status_changes(gameplay_client, gameplay_records, observer, second_status):
+    server_id = gameplay_records.server_id
+    server = f"/servers/{server_id}"
+    joined = gameplay_client.post(f"{server}/join", json={"player_uuid": str(gameplay_records.player_uuid)})
+    assert joined.status_code == 201
+
+    first, second = race_server_writes(
+        observer,
+        lambda: gameplay_client.patch(f"{server}/status", json={"status": "offline"}),
+        lambda: gameplay_client.patch(f"{server}/status", json={"status": second_status}),
+    )
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert first.json() == {"server_id": server_id, "previous_status": "online", "status": "offline", "closed_sessions": 1}
+    assert second.json() == {
+        "server_id": server_id, "previous_status": "offline", "status": second_status, "closed_sessions": 0,
+    }
+    assert observer.get(Server, server_id).status == second_status
+    session = observer.scalars(select(PlaySession)).one()
+    assert session.id == joined.json()["id"] and session.ended_at >= session.started_at
+    messages = observer.scalars(select(ServerLog.message).where(ServerLog.event_type == "status_changed")
+                                .order_by(ServerLog.id)).all()
+    assert messages[0] == "Статус змінено з online на offline. Завершено сесій: 1."
+    expected = [] if second_status == "offline" else ["Статус змінено з offline на maintenance. Завершено сесій: 0."]
+    assert messages[1:] == expected
+
+
+@pytest.mark.parametrize("target", ["offline", "maintenance"])
+@pytest.mark.parametrize("join_first", [True, False], ids=["join_first", "status_first"])
+def test_concurrent_status_change_and_join(gameplay_client, gameplay_records, observer, target, join_first):
+    server_id = gameplay_records.server_id
+    server = f"/servers/{server_id}"
+
+    def join():
+        return gameplay_client.post(f"{server}/join", json={"player_uuid": str(gameplay_records.player_uuid)})
+
+    def stop():
+        return gameplay_client.patch(f"{server}/status", json={"status": target})
+
+    if join_first:
+        joined, stopped = race_server_writes(observer, join, stop)
+    else:
+        stopped, joined = race_server_writes(observer, stop, join)
+
+    assert stopped.status_code == 200
+    assert stopped.json() == {
+        "server_id": server_id, "previous_status": "online", "status": target, "closed_sessions": int(join_first),
+    }
+    assert observer.get(Server, server_id).status == target
+    sessions = observer.scalars(select(PlaySession)).all()
+    logs = observer.scalars(select(ServerLog.event_type).order_by(ServerLog.id)).all()
+    if join_first:
+        assert joined.status_code == 201
+        assert len(sessions) == 1 and sessions[0].id == joined.json()["id"]
+        assert sessions[0].ended_at >= sessions[0].started_at
+        assert logs == ["player_connected", "status_changed"]
+    else:
+        assert joined.status_code == 409 and joined.json()["detail"] == "Сервер не приймає підключення."
+        assert sessions == [] and logs == ["status_changed"]
+
+
+@pytest.mark.parametrize("leave_first", [True, False], ids=["leave_first", "status_first"])
+def test_concurrent_status_change_and_leave(gameplay_client, gameplay_records, observer, leave_first):
+    server = f"/servers/{gameplay_records.server_id}"
+    player = {"player_uuid": str(gameplay_records.player_uuid)}
+    response = gameplay_client.post(f"{server}/join", json=player)
+    assert response.status_code == 201
+    session_id = response.json()["id"]
+
+    def leave():
+        return gameplay_client.post(f"{server}/leave", json={**player, "session_id": session_id})
+
+    def stop():
+        return gameplay_client.patch(f"{server}/status", json={"status": "offline"})
+
+    if leave_first:
+        left, stopped = race_server_writes(observer, leave, stop)
+    else:
+        stopped, left = race_server_writes(observer, stop, leave)
+
+    assert stopped.status_code == 200 and stopped.json()["closed_sessions"] == int(not leave_first)
+    assert observer.get(Server, gameplay_records.server_id).status == "offline"
+    session = observer.scalars(select(PlaySession)).one()
+    assert session.id == session_id and session.ended_at >= session.started_at
+    logs = observer.scalars(select(ServerLog.event_type).order_by(ServerLog.id)).all()
+    if leave_first:
+        assert left.status_code == 200
+        assert logs == ["player_connected", "player_disconnected", "status_changed"]
+    else:
+        assert left.status_code == 404 and left.json()["detail"] == "Активну сесію не знайдено."
+        assert logs == ["player_connected", "status_changed"]
