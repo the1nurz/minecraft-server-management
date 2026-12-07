@@ -5,7 +5,7 @@ from time import monotonic
 import pytest
 from sqlalchemy import event, select, text
 
-from src.models import Ban, Server, ServerLog, Session as PlaySession
+from src.models import Ban, Server, ServerLog, ServerSettings, Session as PlaySession
 
 
 @pytest.fixture
@@ -210,3 +210,105 @@ def test_concurrent_status_change_and_leave(gameplay_client, gameplay_records, o
     else:
         assert left.status_code == 404 and left.json()["detail"] == "Активну сесію не знайдено."
         assert logs == ["player_connected", "status_changed"]
+
+
+@pytest.fixture
+def deletion_server(gameplay_client, gameplay_records):
+    owner_id = gameplay_client.get(f"/servers/{gameplay_records.server_id}").json()["owner_id"]
+    created = gameplay_client.post("/servers", json={
+        "owner_id": owner_id, "host": "race-delete.example.test", "minecraft_version": "1.21.4", "max_players": 2,
+    })
+    assert created.status_code == 201
+    return created.json()["id"]
+
+
+def assert_server_cascaded(observer, server_id):
+    assert observer.get(Server, server_id) is None
+    for model in (ServerSettings, PlaySession, Ban, ServerLog):
+        assert observer.scalars(select(model).where(model.server_id == server_id)).all() == []
+
+
+def test_concurrent_server_deletion_twice(gameplay_client, deletion_server, observer):
+    path = f"/servers/{deletion_server}"
+    first, second = race_server_writes(
+        observer, lambda: gameplay_client.delete(path), lambda: gameplay_client.delete(path),
+    )
+    assert (first.status_code, second.status_code) == (204, 404)
+    assert_server_cascaded(observer, deletion_server)
+
+
+@pytest.mark.parametrize("delete_first", [True, False], ids=["delete_first", "online_patch_first"])
+def test_concurrent_server_deletion_and_start(gameplay_client, deletion_server, observer, delete_first):
+    path = f"/servers/{deletion_server}"
+
+    def delete():
+        return gameplay_client.delete(path)
+
+    def start():
+        return gameplay_client.patch(f"{path}/status", json={"status": "online"})
+
+    if delete_first:
+        deleted, started = race_server_writes(observer, delete, start)
+        assert (deleted.status_code, started.status_code) == (204, 404)
+        assert_server_cascaded(observer, deletion_server)
+    else:
+        started, deleted = race_server_writes(observer, start, delete)
+        assert (started.status_code, deleted.status_code) == (200, 409)
+        assert observer.get(Server, deletion_server).status == "online"
+        assert observer.get(ServerSettings, deletion_server) is not None
+        events = select(ServerLog.event_type).where(ServerLog.server_id == deletion_server).order_by(ServerLog.id)
+        assert observer.scalars(events).all() == ["server_created", "status_changed"]
+
+
+def test_concurrent_server_deletion_after_stop(gameplay_client, gameplay_records, deletion_server, observer):
+    path = f"/servers/{deletion_server}"
+    assert gameplay_client.patch(f"{path}/status", json={"status": "online"}).status_code == 200
+    joined = gameplay_client.post(f"{path}/join", json={"player_uuid": str(gameplay_records.player_uuid)})
+    assert joined.status_code == 201
+    stopped, deleted = race_server_writes(
+        observer,
+        lambda: gameplay_client.patch(f"{path}/status", json={"status": "offline"}),
+        lambda: gameplay_client.delete(path),
+    )
+    assert (stopped.status_code, deleted.status_code) == (200, 204)
+    assert stopped.json()["closed_sessions"] == 1
+    assert_server_cascaded(observer, deletion_server)
+
+
+def test_concurrent_server_deletion_before_join(gameplay_client, gameplay_records, deletion_server, observer):
+    path = f"/servers/{deletion_server}"
+    deleted, joined = race_server_writes(
+        observer,
+        lambda: gameplay_client.delete(path),
+        lambda: gameplay_client.post(f"{path}/join", json={"player_uuid": str(gameplay_records.player_uuid)}),
+    )
+    assert (deleted.status_code, joined.status_code) == (204, 404)
+    assert_server_cascaded(observer, deletion_server)
+
+
+@pytest.mark.parametrize("remove_ban", [False, True], ids=["ban", "unban"])
+@pytest.mark.parametrize("delete_first", [True, False], ids=["delete_first", "moderation_first"])
+def test_concurrent_server_deletion_and_ban_change(
+    gameplay_client, gameplay_records, deletion_server, observer, remove_ban, delete_first,
+):
+    path = f"/servers/{deletion_server}"
+    player = {"player_uuid": str(gameplay_records.player_uuid)}
+    if remove_ban:
+        assert gameplay_client.post(f"{path}/bans", json=player).status_code == 201
+
+    def delete():
+        return gameplay_client.delete(path)
+
+    def moderate():
+        if remove_ban:
+            return gameplay_client.delete(f"{path}/bans/{player['player_uuid']}")
+        return gameplay_client.post(f"{path}/bans", json=player)
+
+    if delete_first:
+        deleted, moderated = race_server_writes(observer, delete, moderate)
+        assert moderated.status_code == 404 and moderated.json() == {"detail": "Сервер не знайдено."}
+    else:
+        moderated, deleted = race_server_writes(observer, moderate, delete)
+        assert moderated.status_code == (204 if remove_ban else 201)
+    assert deleted.status_code == 204
+    assert_server_cascaded(observer, deletion_server)

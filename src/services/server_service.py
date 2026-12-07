@@ -19,6 +19,10 @@ class ServerAddressConflictError(Exception):
     pass
 
 
+class ServerDeletionConflictError(Exception):
+    pass
+
+
 class ResourceNotFoundError(Exception):
     pass
 
@@ -98,3 +102,12 @@ def update_server_status(db: Session, server_id: int, status: ServerStatus) -> S
         return ServerStatusResponse(
             server_id=server_id, previous_status=previous_status, status=status, closed_sessions=closed_sessions,
         )
+
+
+def delete_server(db: Session, server_id: int) -> None:
+    with locked_server(db, server_id) as server:
+        if server.status != "offline":
+            raise ServerDeletionConflictError("Видалити можна лише сервер зі статусом offline.")
+        if SessionRepository(db).count_active(server_id) > 0:
+            raise ServerDeletionConflictError("Сервер має активні сесії.")
+        ServerRepository(db).delete(server_id)

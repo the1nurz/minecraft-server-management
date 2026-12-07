@@ -1,5 +1,7 @@
 # Запити до бази даних
 
+Числові ID в прикладах відповідей належать конкретному демонстраційному запуску. Для `server_id` використовуйте поле `id` із відповіді `POST /servers` або знайдіть збіг `host` і `port` у результатах `GET /servers`. Для `session_id` використовуйте поле `id` із відповіді `join`, а для `owner_id` — ідентифікатор наявного власника.
+
 ## Транзакційна реєстрація сервера
 
 `POST /servers` реєструє адресу Minecraft Java Edition, параметри гри й подію створення. Сервіс читає `users` та `servers` і додає пов’язані рядки в `servers`, `server_settings` і `server_logs`.
@@ -97,7 +99,7 @@ LIMIT :limit OFFSET :offset;
 
 `GET /servers/{server_id}` повертає сервер із власником і налаштуваннями. Журнал читається окремо, щоб кілька подій не дублювали дані сервера. Відсутній сервер дає HTTP 404, а сервер без подій повертає порожню сторінку журналу.
 
-Приклад відповідає `GET /servers/1?event_type=status_changed&logs_page=1&logs_page_size=1`. Параметри `server_id`, `event_type`, `limit` і `offset` дорівнюють `1`, `status_changed`, `1` і `0`. Без `event_type` обидва запити журналу використовують тільки умову за `server_id`.
+Приклад відповідає `GET /servers/{server_id}?event_type=status_changed&logs_page=1&logs_page_size=1`. Для демонстрації знайдіть ID сервера `survival-world.example.test` на порту `25565`. Параметри `event_type`, `limit` і `offset` дорівнюють `status_changed`, `1` і `0`. Без `event_type` обидва запити журналу використовують тільки умову за `server_id`.
 
 ```sql
 SELECT s.id, s.owner_id, u.username, s.host, s.port, s.minecraft_version,
@@ -227,3 +229,33 @@ RETURNING id, occurred_at;
 Сервіс створює одну подію `status_changed` і підтверджує транзакцію лише після підготовки відповіді. Помилка журналювання викликає `ROLLBACK` статусу та всіх завершень сесій. Якщо першим зафіксовано `join`, зміна статусу закриває щойно створену сесію. Якщо першою зафіксовано зміну статусу в `offline` або `maintenance`, `join` бачить цей стан і повертає `409`. При повторному `PATCH` після очікування блокування застосунок порівнює ціль саме з останнім зафіксованим статусом.
 
 Для сервера `1` із двома активними сесіями SQL і API повернули перехід `online` → `offline` та `closed_sessions = 2`. Повторний `PATCH` дав `previous_status = offline` і `closed_sessions = 0`. [Приклади JSON і демонстрація у Swagger](../README.md#зміна-статусу-сервера)
+
+## Видалення сервера
+
+`DELETE /servers/{server_id}` фізично видаляє зупинений сервер. Сервіс відкриває транзакцію і першим запитом блокує рядок сервера. Відсутній рядок дає `404`, статус `online` чи `maintenance` дає `409`. Лише після перевірки статусу `offline` сервіс підраховує активні сесії окремим запитом. Ненульовий результат дає `409` і зберігає суперечливий стан для діагностики.
+
+```sql
+SELECT id, status FROM servers WHERE id = :server_id FOR UPDATE;
+
+SELECT count(*) FROM sessions
+WHERE server_id = :server_id AND ended_at IS NULL;
+
+DELETE FROM servers WHERE id = :server_id;
+```
+
+Для дозволеного видалення застосунок виконує один `DELETE` для `servers`. Чотири зовнішні ключі `ON DELETE CASCADE` видаляють `server_settings`, `sessions`, `bans` і `server_logs` у цій самій транзакції. Власник і гравці залишаються, бо сервер і залежні записи лише посилаються на них. `server_deleted` відсутня, оскільки журнал видаляється разом із сервером. Аналітика надалі працюватиме з історією серверів, що залишилися в БД.
+
+HTTP `204` надходить після `COMMIT`. Якщо під час каскаду або фіксації виникає помилка, `ROLLBACK` відновлює сервер і залежні записи. Спільний порядок блокування узгоджує `DELETE` з `PATCH`, `join`, `leave`, баном і розбаном. Запит, який чекає на видалений рядок, після фіксації отримає `404`. Якщо першим зафіксовано `PATCH` зі статусом `online`, наступний `DELETE` поверне `409`.
+
+Цей запит показує кількість рядків цільового сервера до видалення і після фіксації операції. Збережіть отриманий `server_id` до видалення й передайте те саме значення для обох перевірок.
+
+```sql
+SELECT
+    (SELECT count(*) FROM servers WHERE id = :server_id) AS servers,
+    (SELECT count(*) FROM server_settings WHERE server_id = :server_id) AS server_settings,
+    (SELECT count(*) FROM sessions WHERE server_id = :server_id) AS sessions,
+    (SELECT count(*) FROM bans WHERE server_id = :server_id) AS bans,
+    (SELECT count(*) FROM server_logs WHERE server_id = :server_id) AS server_logs;
+```
+
+В ізольованій БД для сервера `11` перед успішним запитом було `1` налаштування, `1` завершена сесія, `1` бан і `5` подій журналу. Після `DELETE` всі п’ять лічильників, включно з самим сервером, дорівнювали нулю. `GET` деталей повернув `404`, а пошук за адресою повернув порожній список. [Демонстрація у Swagger](../README.md#демонстрація-видалення-через-swagger)

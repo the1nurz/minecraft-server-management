@@ -52,6 +52,9 @@ class ServerRepository(_Repository[Server, int]):
         statement = select(Server).where(Server.id == server_id).with_for_update()
         return self.db.scalar(statement.execution_options(populate_existing=True))
 
+    def delete(self, server_id: int) -> None:
+        self.db.execute(delete(Server.__table__).where(Server.id == server_id))
+
     def get_by_address(self, host: str, port: int) -> Server | None:
         return self.db.scalar(select(Server).where(Server.host == host, Server.port == port))
 
