@@ -257,35 +257,9 @@ PostgreSQL автоматично створить унікальні індек
 
 ### Аналітика часу гри
 
-Топ гравців будується окремо для кожного сервера. Період задається як напіввідкритий інтервал `[period_start, period_end)`. Підсумовується лише частина завершеної сесії, що потрапила в цей період. Наприклад, для вікна 10:00–11:00 сесія 09:50–10:20 дає 20 хвилин. Сесії з нульовою тривалістю не додають часу. Межі мають бути коректними (`period_start < period_end`), а `top_n` — додатним.
+Топ гравців будується окремо для кожного сервера. Період задається як напіввідкритий інтервал `[date_from, date_to)` із часовими поясами, які API приводить до UTC. Для завершених сесій враховується лише додатний перетин. Наприклад, для вікна 10:00–11:00 сесія 09:50–10:20 дає 20 хвилин. Активні сесії й сесії з нульовим перетином не враховуються.
 
-```sql
-WITH play_time AS (
-    SELECT s.server_id, s.player_uuid,
-           SUM(LEAST(s.ended_at, CAST(:period_end AS timestamptz))
-               - GREATEST(s.started_at, CAST(:period_start AS timestamptz))) AS total_play_time
-    FROM sessions AS s
-    WHERE s.ended_at IS NOT NULL
-      AND s.ended_at > s.started_at
-      AND s.started_at < CAST(:period_end AS timestamptz)
-      AND s.ended_at > CAST(:period_start AS timestamptz)
-    GROUP BY s.server_id, s.player_uuid
-), ranked AS (
-    SELECT play_time.*,
-           ROW_NUMBER() OVER (
-               PARTITION BY server_id ORDER BY total_play_time DESC, player_uuid
-           ) AS place
-    FROM play_time
-)
-SELECT srv.id AS server_id, p.uuid, p.nickname, r.total_play_time, r.place
-FROM ranked AS r
-JOIN servers AS srv ON srv.id = r.server_id
-JOIN players AS p ON p.uuid = r.player_uuid
-WHERE r.place <= :top_n
-ORDER BY srv.id, r.place;
-```
-
-Результат містить сервери, на яких є завершені сесії з додатною тривалістю в межах періоду. За однакового сумарного часу порядок визначає UUID, тож кожен сервер повертає до `top_n` гравців.
+Рейтинг використовує кількість, суму та середнє врахованих частин сесій. До ранжування допускаються гравці з принаймні `min_sessions` підхожими сесіями. За однакового сумарного часу порядок визначає UUID. Кожен сервер повертає до `top_n` гравців. `players` і `users` додають поточні нікнейми гравців та імена власників. Фізичне видалення сервера прибирає його сесії з аналітики. [SQL рейтингу та план виконання](queries.md#рейтинг-активності-гравців)
 
 ## Проєктні рішення та звірка з методичкою
 

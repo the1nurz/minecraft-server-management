@@ -259,3 +259,85 @@ SELECT
 ```
 
 В ізольованій БД для сервера `11` перед успішним запитом було `1` налаштування, `1` завершена сесія, `1` бан і `5` подій журналу. Після `DELETE` всі п’ять лічильників, включно з самим сервером, дорівнювали нулю. `GET` деталей повернув `404`, а пошук за адресою повернув порожній список. [Демонстрація у Swagger](../README.md#демонстрація-видалення-через-swagger)
+
+## Рейтинг активності гравців
+
+Запит `GET /analytics/top-players` показує, хто провів найбільше часу в грі на кожному сервері протягом вибраного періоду. Параметри `:date_from`, `:date_to`, `:server_id`, `:top_n` і `:min_sessions` передаються в PostgreSQL як зв’язані значення. Для рейтингу всіх серверів `:server_id` дорівнює `NULL`.
+
+```sql
+WITH clipped AS (
+    SELECT s.server_id, s.player_uuid,
+           EXTRACT(EPOCH FROM (
+               LEAST(s.ended_at, CAST(:date_to AS timestamptz))
+               - GREATEST(s.started_at, CAST(:date_from AS timestamptz))
+           )) AS seconds
+    FROM sessions AS s
+    WHERE s.ended_at IS NOT NULL
+      AND s.ended_at > s.started_at
+      AND s.started_at < CAST(:date_to AS timestamptz)
+      AND s.ended_at > CAST(:date_from AS timestamptz)
+      AND (CAST(:server_id AS bigint) IS NULL OR s.server_id = CAST(:server_id AS bigint))
+), totals AS (
+    SELECT server_id, player_uuid, COUNT(*) AS session_count,
+           SUM(seconds) AS total_playtime_seconds,
+           ROUND(AVG(seconds), 6) AS average_session_seconds
+    FROM clipped
+    WHERE seconds > 0
+    GROUP BY server_id, player_uuid
+    HAVING COUNT(*) >= CAST(:min_sessions AS bigint)
+), ranked AS (
+    SELECT totals.*,
+           ROW_NUMBER() OVER (
+               PARTITION BY server_id ORDER BY total_playtime_seconds DESC, player_uuid ASC
+           ) AS rank
+    FROM totals
+)
+SELECT r.server_id, s.host, s.port, u.username AS owner_username,
+       r.player_uuid, p.nickname, r.session_count, r.total_playtime_seconds, r.average_session_seconds, r.rank
+FROM ranked AS r
+JOIN players AS p ON p.uuid = r.player_uuid
+JOIN servers AS s ON s.id = r.server_id
+JOIN users AS u ON u.id = s.owner_id
+WHERE r.rank <= CAST(:top_n AS bigint)
+UNION ALL
+SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+WHERE CAST(:server_id AS bigint) IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM servers WHERE id = CAST(:server_id AS bigint))
+ORDER BY server_id ASC, rank ASC;
+```
+
+| Частина | Що обчислює |
+| --- | --- |
+| `clipped` | Вибирає завершені сесії з позитивним перетином із напіввідкритим інтервалом `[date_from, date_to)`. Для кожної сесії `GREATEST` бере пізніший початок, `LEAST` бере раніше завершення, а `EXTRACT(EPOCH …)` повертає секунди з мікросекундною точністю. |
+| `totals` | Групує за `server_id, player_uuid`. `COUNT(*)` рахує сесії з позитивним перетином, `SUM(seconds)` підсумовує час, `AVG(seconds)` обчислює середнє врахованих частин. `HAVING` відкидає групи, які не досягли `min_sessions`. Округлення до шести знаків застосовується до середнього після агрегації. |
+| `ranked` | `ROW_NUMBER()` дає послідовні місця окремо в кожному `PARTITION BY server_id`. При однаковій сумі місце визначає UUID за зростанням. |
+| `JOIN players` | Додає поточний нікнейм за унікальним UUID. |
+| `JOIN servers` | Додає адресу, порт і посилання на власника за первинним ключем сервера. |
+| `JOIN users` | Додає ім’я власника за його первинним ключем. |
+| Фінальний відбір | Пропускає лише `rank <= top_n` із кожного сервера й повертає рядки за `server_id, rank`. |
+
+Три JOIN використовують унікальні ключі й додають дані після агрегації. Коли передано невідомий `server_id`, `UNION ALL` додає один службовий рядок, який API перетворює на `404`. Існування сервера й рейтинг перевіряються одним SQL-оператором в одному знімку PostgreSQL. Наявний сервер без підхожих сесій дає `200` із порожнім списком.
+
+Для листопада 2026 року сервер `survival-world.example.test:25565` очолив `LapisPilot` з однією сесією та `9480` секундами. Для ручної перевірки візьмімо вікно 10:00–11:00 UTC та дві сесії 09:50–10:20 і 10:50–11:10. До періоду потрапляють 20 та 10 хвилин. `SUM = 1800` секунд, `COUNT = 2`, `AVG = 900` секунд. Сесія, що закінчилася рівно о 10:00, дає нуль секунд і не входить до `COUNT`. [Приклад відповіді й Swagger](../README.md#аналітика-активності-гравців)
+
+### План виконання PostgreSQL
+
+Для повного SQL вище виконано `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` із `top_n = 5` і `min_sessions = 1`. Широке вікно — з 1 вересня до 1 грудня 2026 року, вузьке — з 30 до 31 жовтня, обидва від 00:00 UTC. Фільтр одного сервера використовував ID `survival-world.example.test:25565`. Великий набір мав 150 демонстраційних і 99 850 згенерованих сесій на тих самих 10 серверах із 30 гравцями. Згенеровані початки розподілено з кроком в одну хвилину від 1 вересня, тривалості — від 5 до 84 хвилин. Перед вимірюванням виконано `ANALYZE sessions, players, servers, users` в ізольованій БД.
+
+Для кожного сценарію наведено медіани трьох прогонів. Лічильники відповідають прогону з медіанним часом виконання. Стовпець «пройшло / відкинуто» показує фактичні рядки вузла сканування `sessions` і відсів його фільтром. Індекс може відсіювати додаткові рядки до читання таблиці.
+
+| Сесій | Сервери | Вікно | Сканування `sessions` | Пройшло / відкинуто | Рядків SQL | Планування, мс | Виконання, мс | Shared hit / read |
+| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 150 | Усі | Широке | Seq Scan | 136 / 14 | 50 | 0,290 | 0,248 | 203 / 0 |
+| 150 | Один | Широке | Bitmap Heap Scan | 13 / 2 | 5 | 0,219 | 0,087 | 35 / 0 |
+| 150 | Усі | Вузьке | Seq Scan | 1 / 149 | 1 | 0,228 | 0,067 | 8 / 0 |
+| 150 | Один | Вузьке | Bitmap Heap Scan | 0 / 8 | 0 | 0,289 | 0,060 | 5 / 0 |
+| 100 000 | Усі | Широке | Seq Scan | 99 986 / 14 | 50 | 0,303 | 32,997 | 938 / 0 |
+| 100 000 | Один | Широке | Bitmap Heap Scan | 9 998 / 2 | 5 | 0,299 | 4,349 | 1 029 / 0 |
+| 100 000 | Усі | Вузьке | Seq Scan | 1 485 / 98 515 | 50 | 0,270 | 4,537 | 938 / 0 |
+| 100 000 | Один | Вузьке | Bitmap Heap Scan | 148 / 8 499 | 5 | 0,288 | 1,245 | 892 / 0 |
+
+- Для всіх серверів планувальник обрав `Seq Scan`. На 100 000 сесіях широке вікно передало до агрегації 99 986 рядків, вузьке — 1 485. Вузьке вікно зменшило обсяг агрегації за того самого способу сканування.
+- Для конкретного сервера `Bitmap Index Scan` за `idx_sessions_server_started_id` звузив вибірку за `server_id` та верхньою межею `started_at`. Перевірку `ended_at` виконав `Bitmap Heap Scan`. Індекс активних сесій не застосовується до цього рейтингу завершених сесій.
+- На малому наборі використано первинні індекси в `Index Scan` і `Index Only Scan`, а для приєднання таблиць — `Nested Loop` та `Hash Join`. На великому наборі для трьох JOIN обрано `Hash Join`. Для групування плани використовували хеш-агрегацію або агрегацію після сортування. `WindowAgg` обчислив місця, а фінальне сортування впорядкувало відповідь. Тимчасових блоків сортування не було.
+- Усі вісім вимірів виконано з даними у спільних буферах. Планувальник вибирав спосіб сканування самостійно. Наявних індексів достатньо для перевірених наборів, схема лишилася без змін.

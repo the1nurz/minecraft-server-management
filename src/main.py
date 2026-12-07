@@ -2,6 +2,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from src.api.analytics import router as analytics_router
 from src.api.players import router as players_router
 from src.api.servers import router as servers_router
 from src.database import is_database_available
@@ -10,6 +11,7 @@ from src.database import is_database_available
 app = FastAPI(title="Minecraft Server Management Backend")
 app.include_router(servers_router)
 app.include_router(players_router)
+app.include_router(analytics_router)
 
 
 @app.exception_handler(RequestValidationError)
