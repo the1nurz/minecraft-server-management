@@ -79,17 +79,48 @@ docker compose exec app python -m src.seed
 
 Порожня база наповнюється однією транзакцією. Якщо в ній уже є той самий набір, команда повідомляє про нуль нових записів. За наявності сторонніх або змінених записів команда завершується з поясненням. Помилка запису відкочує всю транзакцію.
 
-## Інтеграційні тести
+## Тестування
 
-Тести схеми, репозиторіїв, наповнення та API працюють із PostgreSQL. Вони створюють окремі бази з унікальними іменами `minecraft_migration_test_*`, застосовують Alembic і закривають сесії та з’єднання перед видаленням цих баз. Перед видаленням звіряються ім’я й ідентифікатор бази. Fixtures репозиторіїв відкочують зміни кожного тесту. Тести, які виконують `commit`, отримують власні бази. Для запуску потрібне право `CREATEDB`, яке має стандартний користувач контейнера.
+Модульні тести в `tests/unit` перевіряють валідацію, пагінацію, формування параметризованого пошуку, серіалізацію та перетворення помилок у HTTP-відповіді. Для їх запуску достатньо образу застосунку. Інтеграційні тести в `tests/integration` виконують міграції та перевіряють CRUD, аналітику, транзакції, rollback, каскадне видалення і блокування на PostgreSQL.
+
+Для інтеграційних тестів потрібні Docker Compose, локальний `.env` і право `CREATEDB`, яке має стандартний користувач контейнера. Тести створюють бази `minecraft_migration_test_*` з унікальними іменами. Тести з `commit` отримують власну базу, а fixtures репозиторіїв відкочують зміни між тестами. Після закриття сесій fixture звіряє ім’я й ідентифікатор кожної створеної бази та видаляє її. Основна `minecraft_db` використовується застосунком, який запущено через Compose.
+
+Перед копіюванням тестів очистьте попередню копію в `/tmp/minecraft-tests` усередині контейнера `app`. Інакше повторне копіювання може залишити видалені або перейменовані тестові файли.
 
 ```powershell
-docker compose up --build -d
+docker compose up -d --build --wait
+docker compose exec -T -u 0 app rm -rf -- /tmp/minecraft-tests
 docker compose cp tests/. app:/tmp/minecraft-tests
-docker compose exec -e RUN_MIGRATION_TESTS=1 app python -m pytest -p no:cacheprovider -v /tmp/minecraft-tests
+
+# Лише модульні, лише інтеграційні, усі тести
+docker compose exec -T app python -m pytest -q -ra -p no:cacheprovider /tmp/minecraft-tests/unit
+docker compose exec -T -e RUN_MIGRATION_TESTS=1 app python -m pytest -q -ra -p no:cacheprovider /tmp/minecraft-tests/integration
+docker compose exec -T -e RUN_MIGRATION_TESTS=1 app python -m pytest -q -ra -p no:cacheprovider /tmp/minecraft-tests
+
+# Усі тести зі звітами та окрема перевірка порога сервісного шару
+docker compose exec -T -e RUN_MIGRATION_TESTS=1 -e COVERAGE_FILE=/tmp/.coverage.minecraft app python -m pytest -q -ra -p no:cacheprovider --cov --cov-report=term-missing --cov-report=xml:/tmp/coverage.xml --cov-report=json:/tmp/coverage.json /tmp/minecraft-tests
+docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage.minecraft app python -m coverage report --include="src/services/*" --fail-under=70
+
+# HTML та копіювання звітів на Windows
+docker compose exec -T -e COVERAGE_FILE=/tmp/.coverage.minecraft app python -m coverage html -d /tmp/htmlcov
+docker compose cp app:/tmp/htmlcov .
+docker compose cp app:/tmp/coverage.xml ./coverage.xml
+docker compose cp app:/tmp/coverage.json ./coverage.json
+Start-Process .\htmlcov\index.html
 ```
 
-**Відома технічна примітка.** Starlette виводить `StarletteDeprecationWarning` для `httpx` у `TestClient` і пропонує перейти на `httpx2`. Інтеграційні тести проходять із поточними залежностями, а попередження видно у виводі pytest.
+Модульні тести також можна запустити в контейнері без мережі. Використайте образ сервісу `app` після збірки та запуску з попереднього блоку.
+
+```powershell
+$app = docker compose ps -q app
+$image = docker inspect --format '{{.Config.Image}}' $app
+$unitPath = (Resolve-Path -LiteralPath 'tests/unit').Path
+docker run --rm --network none --mount "type=bind,source=$unitPath,target=/unit,readonly" $image python -m pytest -q -ra -p no:cacheprovider /unit
+```
+
+Виміряно 335 тестів (279 інтеграційних і 56 модульних). Загальне покриття `src` становить 98,97% рядків, 96,55% гілок і 98,69% комбіновано. Комбіноване покриття сервісів становить 97,32% за порога 70%. [Методика, результати й непокриті гілки](docs/testing.md)
+
+**Відома технічна примітка.** Starlette виводить `StarletteDeprecationWarning` для `httpx` у `TestClient` і пропонує перейти на `httpx2`. Попередження видно у виводі pytest.
 
 ## Реєстрація сервера
 
@@ -512,11 +543,13 @@ tests/
 docs/
     schema.md
     queries.md
+    testing.md
 migrations/
     versions/
 alembic.ini
 Dockerfile
 docker-compose.yml
+.coveragerc
 .dockerignore
 .env.example
 requirements.txt

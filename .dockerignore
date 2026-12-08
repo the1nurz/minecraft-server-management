@@ -8,7 +8,8 @@
 **/.pytest_cache
 **/.mypy_cache
 **/.ruff_cache
-**/.coverage*
+**/.coverage
+**/.coverage.*
 **/.idea
 **/.vscode
 **/*.iml
@@ -20,6 +21,8 @@
 build/
 dist/
 htmlcov/
+coverage.xml
+coverage.json
 docs/
 tests/
 README.md
