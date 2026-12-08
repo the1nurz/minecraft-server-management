@@ -118,9 +118,15 @@ $unitPath = (Resolve-Path -LiteralPath 'tests/unit').Path
 docker run --rm --network none --mount "type=bind,source=$unitPath,target=/unit,readonly" $image python -m pytest -q -ra -p no:cacheprovider /unit
 ```
 
-Виміряно 335 тестів (279 інтеграційних і 56 модульних). Загальне покриття `src` становить 98,97% рядків, 96,55% гілок і 98,69% комбіновано. Комбіноване покриття сервісів становить 97,32% за порога 70%. [Методика, результати й непокриті гілки](docs/testing.md)
+Пройшли 365 тестів (281 інтеграційний і 84 модульні). Покриття `src` становить 99,02% рядків, 95,90% гілок і 98,66% комбіновано. Комбіноване покриття сервісів становить 97,32% за порога 70%. [Методика, результати й непокриті гілки](docs/testing.md)
 
-**Відома технічна примітка.** Starlette виводить `StarletteDeprecationWarning` для `httpx` у `TestClient` і пропонує перейти на `httpx2`. Попередження видно у виводі pytest.
+**Відома технічна примітка.** У виводі pytest видно попередження Starlette щодо `httpx` у `TestClient` і FastAPI щодо `opentelemetry._logs`.
+
+## Валідація та помилки API
+
+Бізнес-маршрути перевіряють типи, межі й структуру запиту перед записом у PostgreSQL. Помилки валідації повертають HTTP `422` із полями `loc`, `msg` і `type`. JSON із дубльованими ключами або `NaN` та `Infinity` теж дає `422`. Деталі обмежень, формати помилок і приклади наведено в [контракті API](docs/api-validation.md).
+
+Застосунок є навчальним локальним API без автентифікації. Docker публікує FastAPI на `127.0.0.1`, а PostgreSQL залишається в мережі Compose. Відкрите розгортання в інтернеті потребує додаткових заходів безпеки.
 
 ## Реєстрація сервера
 
@@ -544,6 +550,7 @@ docs/
     schema.md
     queries.md
     testing.md
+    api-validation.md
 migrations/
     versions/
 alembic.ini

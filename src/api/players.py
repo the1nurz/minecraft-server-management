@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
 from sqlalchemy.orm import Session
 
+from src.api.contracts import BODY_DECODING_ERROR, COMMON_ERRORS, JsonBodyRoute, error_response
 from src.database import get_db_session
 from src.schemas.player import BanCreate, BanResponse, JoinRequest, LeaveRequest, PlayerCreate, PlayerResponse, SessionResponse
 from src.services.player_service import (
@@ -15,11 +16,10 @@ from src.services.player_service import (
 from src.services.server_service import ResourceNotFoundError
 
 
-router = APIRouter(tags=["Гравці, сесії та блокування"])
+router = APIRouter(tags=["Гравці, сесії та блокування"], route_class=JsonBodyRoute, responses=COMMON_ERRORS)
 logger = logging.getLogger(__name__)
 ServerId = Annotated[int, Path(gt=0, le=2**63 - 1, description="ID сервера")]
 DbSession = Annotated[Session, Depends(get_db_session)]
-INTERNAL_ERROR = {500: {"description": "Внутрішня помилка сервера"}}
 
 
 @contextmanager
@@ -38,7 +38,8 @@ def _translate_errors(operation: str) -> Iterator[None]:
 @router.post(
     "/players", response_model=PlayerResponse, status_code=status.HTTP_201_CREATED,
     summary="Зареєструвати гравця",
-    responses={409: {"description": "UUID уже зареєстровано"}, **INTERNAL_ERROR},
+    description="Зберігає UUID гравця та нікнейм із видаленими зовнішніми пробілами.",
+    responses={400: BODY_DECODING_ERROR, 409: error_response("UUID уже зареєстровано")},
 )
 def create_player(payload: PlayerCreate, db: DbSession) -> PlayerResponse:
     with _translate_errors("register"):
@@ -48,8 +49,12 @@ def create_player(payload: PlayerCreate, db: DbSession) -> PlayerResponse:
 @router.post(
     "/servers/{server_id}/join", response_model=SessionResponse, status_code=status.HTTP_201_CREATED,
     summary="Підключити гравця до сервера",
-    responses={404: {"description": "Сервер або гравця не знайдено"},
-               409: {"description": "Статус сервера, бан, активна сесія або відсутність вільних місць"}, **INTERNAL_ERROR},
+    description="Створює активну сесію на сервері online, якщо гравець не заблокований і є вільне місце.",
+    responses={
+        400: BODY_DECODING_ERROR,
+        404: error_response("Сервер або гравця не знайдено"),
+        409: error_response("Статус сервера, бан, активна сесія або відсутність вільних місць"),
+    },
 )
 def join(server_id: ServerId, payload: JoinRequest, db: DbSession) -> SessionResponse:
     with _translate_errors("join"):
@@ -59,7 +64,8 @@ def join(server_id: ServerId, payload: JoinRequest, db: DbSession) -> SessionRes
 @router.post(
     "/servers/{server_id}/leave", response_model=SessionResponse,
     summary="Завершити ігрову сесію",
-    responses={404: {"description": "Сервер або активну сесію не знайдено"}, **INTERNAL_ERROR},
+    description="Завершує активну сесію за її ID та UUID гравця й додає подію до журналу.",
+    responses={400: BODY_DECODING_ERROR, 404: error_response("Сервер або активну сесію не знайдено")},
 )
 def leave(server_id: ServerId, payload: LeaveRequest, db: DbSession) -> SessionResponse:
     with _translate_errors("leave"):
@@ -69,8 +75,12 @@ def leave(server_id: ServerId, payload: LeaveRequest, db: DbSession) -> SessionR
 @router.post(
     "/servers/{server_id}/bans", response_model=BanResponse, status_code=status.HTTP_201_CREATED,
     summary="Заблокувати наступні підключення гравця",
-    responses={404: {"description": "Сервер або гравця не знайдено"},
-               409: {"description": "Гравця вже заблоковано на цьому сервері"}, **INTERNAL_ERROR},
+    description="Створює блокування для вказаного сервера з необов’язковою причиною та зберігає активну сесію.",
+    responses={
+        400: BODY_DECODING_ERROR,
+        404: error_response("Сервер або гравця не знайдено"),
+        409: error_response("Гравця вже заблоковано на цьому сервері"),
+    },
 )
 def create_ban(server_id: ServerId, payload: BanCreate, db: DbSession) -> BanResponse:
     with _translate_errors("ban"):
@@ -80,7 +90,8 @@ def create_ban(server_id: ServerId, payload: BanCreate, db: DbSession) -> BanRes
 @router.delete(
     "/servers/{server_id}/bans/{player_uuid}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response,
     summary="Зняти блокування гравця",
-    responses={404: {"description": "Сервер або блокування не знайдено"}, **INTERNAL_ERROR},
+    description="Видаляє блокування за ID сервера й UUID гравця та додає подію до журналу.",
+    responses={404: error_response("Сервер або блокування не знайдено")},
 )
 def remove_ban(server_id: ServerId, player_uuid: UUID, db: DbSession) -> Response:
     with _translate_errors("unban"):

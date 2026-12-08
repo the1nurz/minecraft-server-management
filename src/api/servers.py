@@ -4,6 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 from sqlalchemy.orm import Session
 
+from src.api.contracts import BODY_DECODING_ERROR, COMMON_ERRORS, JsonBodyRoute, error_response
 from src.database import get_db_session
 from src.schemas.server import (
     ServerCreate, ServerDetailResponse, ServerListQuery, ServerListResponse, ServerLogQuery, ServerResponse,
@@ -16,7 +17,7 @@ from src.services.server_service import (
 )
 
 
-router = APIRouter(tags=["Сервери"])
+router = APIRouter(tags=["Сервери"], route_class=JsonBodyRoute, responses=COMMON_ERRORS)
 logger = logging.getLogger(__name__)
 
 
@@ -27,9 +28,9 @@ logger = logging.getLogger(__name__)
     summary="Зареєструвати Minecraft-сервер",
     description="Зберігає сервер, його налаштування та подію створення однією транзакцією.",
     responses={
-        404: {"description": "Власника не знайдено"},
-        409: {"description": "Сервер із цією адресою та портом уже існує"},
-        500: {"description": "Внутрішня помилка сервера"},
+        400: BODY_DECODING_ERROR,
+        404: error_response("Власника не знайдено"),
+        409: error_response("Сервер із цією адресою та портом уже існує"),
     },
 )
 def register_server(payload: ServerCreate, db: Annotated[Session, Depends(get_db_session)]) -> ServerResponse:
@@ -49,7 +50,6 @@ def register_server(payload: ServerCreate, db: Annotated[Session, Depends(get_db
     response_model=ServerListResponse,
     summary="Отримати список Minecraft-серверів",
     description="Повертає одну сторінку серверів із власниками й налаштуваннями та кількість усіх збігів.",
-    responses={500: {"description": "Внутрішня помилка сервера"}},
 )
 def read_servers(
     query: Annotated[ServerListQuery, Query()], db: Annotated[Session, Depends(get_db_session)]
@@ -66,7 +66,7 @@ def read_servers(
     response_model=ServerDetailResponse,
     summary="Отримати подробиці Minecraft-сервера",
     description="Повертає сервер, власника, налаштування і сторінку подій журналу від найновіших до найстаріших.",
-    responses={404: {"description": "Сервер не знайдено"}, 500: {"description": "Внутрішня помилка сервера"}},
+    responses={404: error_response("Сервер не знайдено")},
 )
 def read_server_details(
     server_id: Annotated[int, Path(gt=0, le=2**63 - 1, description="ID сервера")],
@@ -86,7 +86,7 @@ def read_server_details(
     response_model=ServerStatusResponse,
     summary="Змінити статус Minecraft-сервера",
     description="При переході в offline або maintenance завершує активні сесії та записує зміну в журнал.",
-    responses={404: {"description": "Сервер не знайдено"}, 500: {"description": "Внутрішня помилка сервера"}},
+    responses={400: BODY_DECODING_ERROR, 404: error_response("Сервер не знайдено")},
 )
 def patch_server_status(
     server_id: Annotated[int, Path(gt=0, le=2**63 - 1, description="ID сервера")],
@@ -109,9 +109,8 @@ def patch_server_status(
     summary="Видалити Minecraft-сервер",
     description="Видаляє сервер offline без активних сесій разом із його налаштуваннями, історією, банами та журналом.",
     responses={
-        404: {"description": "Сервер не знайдено"},
-        409: {"description": "Сервер має статус online або maintenance чи має активні сесії"},
-        500: {"description": "Внутрішня помилка сервера"},
+        404: error_response("Сервер не знайдено"),
+        409: error_response("Сервер має статус online або maintenance чи має активні сесії"),
     },
 )
 def remove_server(

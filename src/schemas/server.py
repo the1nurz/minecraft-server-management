@@ -1,9 +1,11 @@
 import re
 from datetime import datetime
 from ipaddress import IPv4Address, ip_address
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from src.schemas.common import POSTGRES_BIGINT_MAX, SingleLineText
 
 
 GameMode = Literal["survival", "creative", "adventure", "spectator"]
@@ -41,12 +43,14 @@ class ServerCreate(BaseModel):
         },
     )
 
-    owner_id: int = Field(gt=0, le=2**63 - 1)
+    owner_id: int = Field(gt=0, le=POSTGRES_BIGINT_MAX)
     host: str = Field(min_length=1, description="IPv4, IPv6 або hostname")
     port: int = Field(default=25565, ge=1, le=65535)
-    minecraft_version: str = Field(min_length=1)
+    minecraft_version: SingleLineText
     max_players: int = Field(gt=0, le=2**31 - 1)
-    settings: ServerSettingsCreate = Field(default_factory=ServerSettingsCreate)
+    settings: ServerSettingsCreate = Field(
+        default_factory=ServerSettingsCreate, json_schema_extra={"default": ServerSettingsCreate().model_dump()},
+    )
 
     @field_validator("host")
     @classmethod
@@ -73,14 +77,6 @@ class ServerCreate(BaseModel):
             except ValueError:
                 raise ValueError("Некоректна IPv4-адреса.") from None
         return hostname
-
-    @field_validator("minecraft_version")
-    @classmethod
-    def validate_version(cls, value: str) -> str:
-        version = value.strip()
-        if not version or "\0" in version:
-            raise ValueError("Укажіть непорожню версію Minecraft без нульового символу.")
-        return version
 
 
 class ServerSettingsResponse(BaseModel):
@@ -116,7 +112,6 @@ class ServerResponse(BaseModel):
 
 ServerStatus = Literal["online", "offline", "maintenance"]
 ServerSort = Literal["id", "host", "port", "status", "max_players", "minecraft_version"]
-FilterText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, pattern=r"^[^\x00]+$")]
 
 
 class ServerStatusUpdate(BaseModel):
@@ -135,10 +130,10 @@ class ServerStatusResponse(BaseModel):
 class ServerListQuery(BaseModel):
     status: ServerStatus | None = Field(default=None, description="Статус сервера")
     owner_id: int | None = Field(default=None, gt=0, le=2**63 - 1, description="ID власника")
-    minecraft_version: FilterText | None = Field(default=None, description="Точна версія Minecraft")
+    minecraft_version: SingleLineText | None = Field(default=None, description="Точна версія Minecraft")
     game_mode: GameMode | None = Field(default=None, description="Режим гри")
     difficulty: Difficulty | None = Field(default=None, description="Складність гри")
-    search: FilterText | None = Field(
+    search: SingleLineText | None = Field(
         default=None, description="Підрядок host без урахування регістру. % та _ є літеральними символами."
     )
     min_players: int | None = Field(default=None, ge=0, le=2**31 - 1, description="Мінімальна місткість max_players")
@@ -149,7 +144,7 @@ class ServerListQuery(BaseModel):
 
 
 class ServerLogQuery(BaseModel):
-    event_type: FilterText | None = Field(default=None, description="Точний тип події журналу")
+    event_type: SingleLineText | None = Field(default=None, description="Точний тип події журналу")
     logs_page: int = Field(default=1, ge=1, description="Номер сторінки журналу")
     logs_page_size: int = Field(default=10, ge=1, le=100, description="Розмір сторінки журналу")
 

@@ -1,18 +1,16 @@
 from datetime import datetime
-from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field
 
-
-NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, pattern=r"^[^\x00]+$")]
+from src.schemas.common import POSTGRES_BIGINT_MAX, SingleLineText
 
 
 class PlayerCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     uuid: UUID
-    nickname: NonBlankText
+    nickname: SingleLineText
 
 
 class PlayerResponse(BaseModel):
@@ -29,11 +27,11 @@ class JoinRequest(BaseModel):
 
 
 class LeaveRequest(JoinRequest):
-    session_id: int = Field(strict=True, gt=0, le=2**63 - 1, description="ID сесії з відповіді на join")
+    session_id: int = Field(strict=True, gt=0, le=POSTGRES_BIGINT_MAX, description="ID сесії з відповіді на join")
 
 
 class BanCreate(JoinRequest):
-    reason: NonBlankText | None = None
+    reason: SingleLineText | None = None
 
 
 class SessionResponse(BaseModel):

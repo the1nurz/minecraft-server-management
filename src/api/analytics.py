@@ -4,13 +4,14 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
+from src.api.contracts import COMMON_ERRORS, error_response
 from src.database import get_db_session
 from src.schemas.analytics import TopPlayersQuery, TopPlayersResponse
 from src.services.analytics_service import get_top_players
 from src.services.server_service import ResourceNotFoundError
 
 
-router = APIRouter(tags=["Аналітика"])
+router = APIRouter(tags=["Аналітика"], responses=COMMON_ERRORS)
 logger = logging.getLogger(__name__)
 
 
@@ -32,7 +33,7 @@ def _report_json(report: TopPlayersResponse) -> str:
     response_model=TopPlayersResponse,
     summary="Рейтинг найактивніших гравців на кожному сервері",
     description="Рахує ігровий час за частинами завершених сесій у вибраному періоді.",
-    responses={404: {"description": "Сервер не знайдено"}, 500: {"description": "Внутрішня помилка сервера"}},
+    responses={404: error_response("Сервер не знайдено")},
 )
 def top_players(
     query: Annotated[TopPlayersQuery, Query()], db: Annotated[Session, Depends(get_db_session)],
