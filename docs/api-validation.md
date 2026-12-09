@@ -2,7 +2,7 @@
 
 ## Матриця маршрутів
 
-Для кожного бізнес-маршруту помилки `422` мають масив `detail`, а `500` має рядок `detail`. Таблиця показує успіх і додаткові помилки конкретної операції. `400` на маршрутах із тілом означає, що FastAPI не зміг декодувати тіло. Типи успішних відповідей і формати помилок наведено в OpenAPI.
+Для кожного бізнес-маршруту помилки `422` мають масив `detail`, а `500` має рядок `detail`. Таблиця показує успіх і додаткові помилки конкретної операції. `400` на маршрутах із тілом означає, що FastAPI не зміг декодувати тіло. Типи успішних відповідей і формати помилок наведено в [OpenAPI](http://127.0.0.1:8000/openapi.json). HTTP 204 не має тіла. ID і моменти часу в прикладах відповідей визначаються під час виконання.
 
 | Метод і шлях | Вхід, правила та типові значення | Успіх | Додаткові помилки | Основні інтеграційні перевірки |
 | --- | --- | --- | --- | --- |
@@ -19,6 +19,104 @@
 | `GET /analytics/top-players` | Потрібні `date_from` і `date_to` з часовим поясом. `server_id` необов’язковий, `top_n=5`, `min_sessions=1`. | `200`, період у UTC та рейтинг | `404` вказаний сервер | `test_analytics`, `test_postgres_consistency` |
 
 Тести `test_validation` і `test_http_validation_contract` перевіряють відповідно схеми та HTTP-контракт без бази даних. Окремі інтеграційні тести перевіряють відкати, блокування, конкурентне підключення, каскадне видалення та узгодженість аналітичного знімка на PostgreSQL.
+
+## Відтворювані приклади
+
+Виконайте команди в PowerShell із кореня репозиторію, де вже є `.env`. Окремий проєкт отримує volume `minecraft-swagger_postgres_data`, тоді як стандартний проєкт використовує `minecraft-server-management_postgres_data`. Виберіть вільний порт 8001.
+
+```powershell
+$previousAppPort = $env:APP_PORT
+$env:APP_PORT = '8001'
+docker compose -p minecraft-swagger up -d --build --wait
+docker compose -p minecraft-swagger ps
+docker compose -p minecraft-swagger exec app alembic upgrade head
+docker compose -p minecraft-swagger exec app python -m src.seed
+```
+
+Можна повторити ці самі запити в [Swagger UI демонстраційного проєкту](http://127.0.0.1:8001/docs). Ця послідовність бере ID наявного власника з результату пошуку і підставляє ID створеного сервера та сесії.
+
+```powershell
+$api = 'http://127.0.0.1:8001'
+$sample = Invoke-RestMethod "$api/servers?search=survival-world.example.test"
+$owner = $sample.items[0].owner_id
+$player = [guid]::NewGuid().ToString()
+$serverBody = @{
+    owner_id = $owner
+    host = "docs-$($player.Substring(0, 8)).example.test"
+    minecraft_version = '1.21.4'
+    max_players = 2
+}
+function Send-Json($method, $url, $body) {
+    Invoke-RestMethod -Method $method -Uri $url -ContentType 'application/json' -Body ($body | ConvertTo-Json -Compress -Depth 4)
+}
+$server = Send-Json POST "$api/servers" $serverBody
+$target = "$api/servers/$($server.id)"
+Invoke-RestMethod "$api/servers?search=$($server.host)"
+Invoke-RestMethod "${target}?event_type=server_created&logs_page_size=1"
+Send-Json PATCH "$target/status" @{status = 'online'}
+
+Send-Json POST "$api/players" @{uuid = $player; nickname = 'DocsMiner'}
+$session = Send-Json POST "$target/join" @{player_uuid = $player}
+Send-Json POST "$target/bans" @{player_uuid = $player; reason = 'Documentation example'}
+Send-Json POST "$target/leave" @{player_uuid = $player; session_id = $session.id}
+Invoke-WebRequest -UseBasicParsing -Method DELETE -Uri "$target/bans/$player" | Select-Object StatusCode, RawContentLength
+Send-Json POST "$target/join" @{player_uuid = $player}
+Send-Json PATCH "$target/status" @{status = 'offline'}
+Invoke-WebRequest -UseBasicParsing -Method DELETE -Uri $target | Select-Object StatusCode, RawContentLength
+
+$period = 'date_from=2026-11-01T00:00:00Z&date_to=2026-12-01T00:00:00Z'
+Invoke-RestMethod "$api/analytics/top-players?$period&server_id=$($sample.items[0].id)&top_n=1"
+```
+
+| Операція | Очікуваний результат на демонстраційних даних |
+| --- | --- |
+| Реєстрація сервера | HTTP 201, `status=offline`, `port=25565`, об’єкт `settings` і `creation_event.event_type=server_created`. |
+| Список і деталі | HTTP 200. Пошук знаходить один сервер. У деталях є власник, налаштування й сторінка `logs` з подією створення. |
+| Зміна статусу | Обидва запити дають HTTP 200. Перехід в `online` дає `closed_sessions=0`, перехід в `offline` після другого join дає `closed_sessions=1`. |
+| Реєстрація гравця | HTTP 201 з UUID і `nickname=DocsMiner`. |
+| Підключення | HTTP 201, відповідь містить ID, час початку й `ended_at=null`. |
+| Бан | HTTP 201 з парою сервер–гравець, часом і причиною. Активну сесію ще можна завершити. |
+| Відключення | HTTP 200 із тим самим ID сесії та заповненим `ended_at`. |
+| Розбан і видалення сервера | HTTP 204 і `RawContentLength=0` для обох відповідей. |
+| Аналітика | HTTP 200. Для `survival-world.example.test` перший рядок містить `nickname=LapisPilot`, `session_count=1` і `total_playtime_seconds=9480`. |
+
+Приклад повної аналітичної відповіді на щойно наповненій БД
+
+```json
+{
+  "date_from": "2026-11-01T00:00:00Z",
+  "date_to": "2026-12-01T00:00:00Z",
+  "top_n": 1,
+  "min_sessions": 1,
+  "items": [
+    {
+      "server_id": 1,
+      "host": "survival-world.example.test",
+      "port": 25565,
+      "owner_username": "oak_mapper",
+      "player_uuid": "a4e1450d-e2ce-5652-9552-768507b41eaf",
+      "nickname": "LapisPilot",
+      "session_count": 1,
+      "rank": 1,
+      "total_playtime_seconds": 9480.000000,
+      "average_session_seconds": 9480.000000
+    }
+  ]
+}
+```
+
+Після перевірки зупиніть демонстраційний проєкт. Команда нижче зберігає його volume.
+
+```powershell
+docker compose -p minecraft-swagger down
+$env:APP_PORT = $previousAppPort
+```
+
+Для обох успішних DELETE застосовується такий HTTP-статус. Тіло відповіді порожнє.
+
+```http
+HTTP/1.1 204 No Content
+```
 
 ## Числа, текст, UUID і час
 
